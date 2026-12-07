@@ -1,0 +1,25 @@
+# Сборка arduino-cli
+build/
+build-*/
+*.elf
+*.map
+*.o
+*.d
+*.a
+
+# Локальные секреты (не коммитим)
+esphome/secrets.yaml
+secrets.yaml
+
+# Временные файлы предпросмотра страниц
+_preview.html
+_p.html
+_s.html
+_pv.html
+
+# Windows
+Thumbs.db
+desktop.ini
+
+# Логи
+*.log

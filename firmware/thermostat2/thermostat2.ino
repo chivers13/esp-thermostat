@@ -1,0 +1,897 @@
+/*
+ * ============================================================================
+ *  Термостат v2 — два блока, связь по Wi-Fi (UDP broadcast)
+ *
+ *  Роль задаётся в config.h (ROLE) или ключом сборки -DROLE=2.
+ *
+ *  ROLE_SENSOR — комната:
+ *      читает DS18B20, считает гистерезис и антициклирование,
+ *      раз в 15 с (и сразу при изменении) шлёт реле команду ON/OFF,
+ *      держит основную страницу с настройками.
+ *
+ *  ROLE_RELAY — у котла:
+ *      слушает UDP, щёлкает реле, отвечает ACK.
+ *      Нет команд 5 минут -> реле выключается (сторожевой таймер).
+ *
+ *  Пакеты (текст):
+ *      датчик -> реле:  TS1 <токен> ON|OFF <температура>
+ *      реле -> датчик:  TS1 <токен> ACK <0|1> <секунд с последней команды>
+ *
+ *  Плата: Generic ESP8266 Module, Flash 1MB (FS:64KB OTA:~470KB)
+ * ============================================================================
+ */
+
+#include "config.h"
+
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
+#include <ArduinoOTA.h>
+#include <EEPROM.h>
+#include <WiFiUdp.h>
+#include <math.h>
+#include <time.h>
+
+#if ROLE == ROLE_SENSOR
+  #include <OneWire.h>
+  #include <DallasTemperature.h>
+#endif
+
+#include "webui.h"
+
+// ---------------------------------------------------------------- константы
+#define CFG_MAGIC    0x54534D31UL      // "TSM1"
+#define CFG_VERSION  1
+#define MODE_OFF     0
+#define MODE_HEAT    1
+
+#define MEASURE_PERIOD   10000UL       // опрос датчика
+#define CONV_TIME_MS      800UL        // время преобразования DS18B20
+#define SENSOR_LOST_MS   45000UL       // сколько терпим без данных
+#define SAVE_DELAY_MS     1500UL       // отложенная запись EEPROM
+#define AP_BOOT_DELAY_MS 15000UL       // точка доступа после включения
+#define AP_WINDOW_MS    600000UL       // сколько она живёт
+
+// ------------------------------------------------------------------ настройки
+// Раскладка намеренно совместима с v1 и первой версией v2:
+// новые поля добавлены в конец, старые байты не сдвигаются.
+
+struct __attribute__((packed)) SchedDay {
+  uint8_t  n;                         // сколько событий (0..MAX_EVENTS)
+  uint16_t minute[MAX_EVENTS];        // минуты от начала суток
+  uint8_t  tempHalf[MAX_EVENTS];      // температура в половинных градусах (10..60)
+};
+
+struct __attribute__((packed)) Settings {
+  uint32_t magic;
+  uint16_t version;
+  uint8_t  mode;            // MODE_OFF / MODE_HEAT
+  uint8_t  unusedFrost;     // не используется
+  float    target;          // °C
+  float    hysteresis;      // °C
+  float    offset;          // °C
+  float    unusedFrostTemp; // не используется
+  uint16_t minOnSec;
+  uint16_t minOffSec;
+  char     ssid[33];
+  char     pass[65];
+  uint16_t pad;
+  char     token[17];       // общий секрет с другой платой
+  uint8_t  pad2[3];
+  // --- расписание ---
+  uint8_t  schedEnabled;
+  uint8_t  schedValid;
+  SchedDay sched[7];
+};
+
+Settings cfg;
+
+ESP8266WebServer server(80);
+WiFiUDP          udp;
+
+// ---------------------------------------------------------------- состояние
+bool     apStarted     = false;
+bool     apBootDone    = false;
+bool     servicesReady = false;
+bool     otaEnabled    = false;
+char     apNameBuf[33] = "";
+uint32_t apAt          = 0;
+uint32_t apUntil       = 0;
+uint32_t bootMs        = 0;
+uint32_t restartAt     = 0;
+uint32_t saveAt        = 0;
+bool     savePending   = false;
+uint32_t lastWifiTry   = 0;
+uint32_t wifiTrialAt   = 0;
+
+bool     relayOn       = false;   // текущее состояние реле (для обеих ролей)
+
+#if ROLE == ROLE_SENSOR
+  OneWire           oneWire(PIN_ONEWIRE);
+  DallasTemperature sensors(&oneWire);
+
+  bool     sensorOk     = false;
+  float    tempC        = NAN;
+  uint32_t lastSwitchMs = 0;
+  uint32_t lastGoodMs   = 0;
+  uint32_t lastScanMs   = 0;
+  uint32_t measureAt    = 0;
+  uint32_t convStart    = 0;
+  bool     convPending  = false;
+  uint32_t lastSendMs   = 0;
+  uint32_t lastAckMs    = 0;
+  bool     sentOnce     = false;
+  bool     sentHeat     = false;
+  bool     remoteRelay  = false;
+  float    effTarget    = DEF_TARGET;   // температура с учётом расписания
+  bool     effFromSched = false;
+#else
+  uint32_t lastCmdMs    = 0;
+  float    remoteTemp   = NAN;
+  char     lastCmdTxt[8] = "—";
+#endif
+
+// ------------------------------------------------------------------- утилиты
+static inline bool timeAfter(uint32_t now, uint32_t t) { return (int32_t)(now - t) >= 0; }
+static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static void copyStr(char *dst, size_t dstSize, const String &src) {
+  memset(dst, 0, dstSize);
+  size_t n = src.length();
+  if (n > dstSize - 1) n = dstSize - 1;
+  memcpy(dst, src.c_str(), n);
+}
+
+static bool validToken(const char *s) {
+  size_t n = strlen(s);
+  if (n < 4 || n > 16) return false;
+  for (size_t i = 0; i < n; i++) {
+    char c = s[i];
+    if (!(isalnum((unsigned char)c) || c == '-' || c == '_')) return false;
+  }
+  return true;
+}
+
+// ------------------------------------------------------- время и расписание
+static bool timeSynced() { return time(nullptr) > 1600000000; }
+
+// 0 = понедельник ... 6 = воскресенье
+static bool getLocalTime(int &wd, int &hour, int &minute) {
+  time_t utc = time(nullptr);
+  if (utc < 1600000000) return false;
+  time_t local = utc + TZ_OFFSET_SEC;
+  struct tm t;
+  gmtime_r(&local, &t);
+  wd     = (t.tm_wday + 6) % 7;
+  hour   = t.tm_hour;
+  minute = t.tm_min;
+  return true;
+}
+
+#if ROLE == ROLE_SENSOR
+// какая температура должна быть сейчас с учётом расписания
+static void recomputeTarget() {
+  int wd, h, m;
+  if (cfg.schedEnabled && getLocalTime(wd, h, m)) {
+    SchedDay &d = cfg.sched[wd];
+    if (d.n > 0) {
+      int nowMin = h * 60 + m;
+      int idx = 0;
+      for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
+      effTarget    = d.tempHalf[idx] / 2.0f;
+      effFromSched = true;
+      return;
+    }
+  }
+  effTarget    = cfg.target;
+  effFromSched = false;
+}
+#endif
+
+// ------------------------------------------------------------------ EEPROM
+void saveSettings() {
+  cfg.magic   = CFG_MAGIC;
+  cfg.version = CFG_VERSION;
+  EEPROM.put(0, cfg);
+  EEPROM.commit();
+  Serial.println(F("[cfg] сохранено"));
+}
+
+void loadSettings() {
+  EEPROM.begin(sizeof(Settings));
+  EEPROM.get(0, cfg);
+
+  if (cfg.magic != CFG_MAGIC || cfg.version != CFG_VERSION) {
+    Serial.println(F("[cfg] EEPROM пустая -> значения по умолчанию"));
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.magic      = CFG_MAGIC;
+    cfg.version    = CFG_VERSION;
+    cfg.mode       = MODE_HEAT;
+    cfg.target     = DEF_TARGET;
+    cfg.hysteresis = DEF_HYST;
+    cfg.offset     = DEF_OFFSET;
+    cfg.minOnSec   = DEF_MIN_ON_SEC;
+    cfg.minOffSec  = DEF_MIN_OFF_SEC;
+    copyStr(cfg.ssid, sizeof(cfg.ssid), String(WIFI_SSID));
+    copyStr(cfg.pass, sizeof(cfg.pass), String(WIFI_PASS));
+    copyStr(cfg.token, sizeof(cfg.token), String(TS_TOKEN));
+    // не выходим: общая проверка ниже заполнит расписание и сохранит всё разом
+  }
+
+  cfg.ssid[sizeof(cfg.ssid) - 1] = 0;
+  cfg.pass[sizeof(cfg.pass) - 1] = 0;
+  cfg.token[sizeof(cfg.token) - 1] = 0;
+
+  if (cfg.mode > MODE_HEAT) cfg.mode = MODE_HEAT;
+  cfg.target     = clampf(cfg.target, TEMP_MIN, TEMP_MAX);
+  cfg.hysteresis = clampf(cfg.hysteresis, HYST_MIN, HYST_MAX);
+  cfg.offset     = clampf(cfg.offset, OFFSET_MIN, OFFSET_MAX);
+  if (cfg.minOnSec  > MIN_ON_MAX)  cfg.minOnSec  = DEF_MIN_ON_SEC;
+  if (cfg.minOffSec > MIN_OFF_MAX) cfg.minOffSec = DEF_MIN_OFF_SEC;
+
+  // токен мог остаться от старой прошивки (мусор во флеше) — тогда берём из config.h
+  if (!validToken(cfg.token)) copyStr(cfg.token, sizeof(cfg.token), String(TS_TOKEN));
+
+  // расписание: при первом запуске после обновления заполняем значением по умолчанию
+  if (cfg.schedValid != 1) {
+    cfg.schedEnabled = 0;
+    cfg.schedValid   = 1;
+    for (int d = 0; d < 7; d++) {
+      cfg.sched[d].n = 1;
+      cfg.sched[d].minute[0]   = 0;
+      cfg.sched[d].tempHalf[0] = (uint8_t)lroundf(DEF_TARGET * 2);
+    }
+    saveSettings();
+  } else {
+    cfg.schedEnabled = cfg.schedEnabled ? 1 : 0;
+    for (int d = 0; d < 7; d++) {
+      if (cfg.sched[d].n > MAX_EVENTS) cfg.sched[d].n = 0;
+      for (int i = 0; i < cfg.sched[d].n; i++) {
+        if (cfg.sched[d].minute[i] >= 1440) cfg.sched[d].minute[i] = 0;
+        if (cfg.sched[d].tempHalf[i] < 10 || cfg.sched[d].tempHalf[i] > 60)
+          cfg.sched[d].tempHalf[i] = (uint8_t)lroundf(DEF_TARGET * 2);
+      }
+    }
+  }
+}
+
+void scheduleSave() {
+  savePending = true;
+  saveAt      = millis() + SAVE_DELAY_MS;
+}
+
+// -------------------------------------------------------------------- реле
+void setRelay(bool on) {
+  if (on == relayOn) return;
+  relayOn = on;
+#if ROLE == ROLE_RELAY
+  // физическое реле есть только у блока у котла;
+  // у блока датчика реле на плате всегда обесточено
+  digitalWrite(PIN_RELAY, on ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
+#endif
+  Serial.printf("[relay] %s\n", on ? "ВКЛ" : "ВЫКЛ");
+}
+
+#if ROLE == ROLE_SENSOR
+void markSwitch() { lastSwitchMs = millis(); }
+#endif
+
+// ------------------------------------------------------------------- Wi-Fi
+static void makeApName(char *buf, size_t n) {
+  snprintf(buf, n, "Termostat-%04X", (unsigned)(ESP.getChipId() & 0xFFFF));
+}
+
+void startAP() {
+  if (apStarted) return;
+  apStarted = true;
+  makeApName(apNameBuf, sizeof(apNameBuf));
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(apNameBuf, AP_PASSWORD);
+  Serial.printf("[wifi] точка доступа %s / %s\n", apNameBuf, AP_PASSWORD);
+}
+
+void stopAP() {
+  if (!apStarted) return;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  apStarted = false;
+  apUntil   = 0;
+  Serial.println(F("[wifi] точка доступа выключена"));
+}
+
+void netTick(uint32_t now) {
+  if (apAt && timeAfter(now, apAt)) {
+    apAt = 0;
+    if (!apStarted) { startAP(); apUntil = now + AP_WINDOW_MS; }
+  }
+
+  if (!apBootDone && timeAfter(now, bootMs + AP_BOOT_DELAY_MS)) {
+    apBootDone = true;
+    if (!apStarted && cfg.ssid[0] != 0) { startAP(); apUntil = now + AP_WINDOW_MS; }
+  }
+
+  if (apStarted && apUntil && timeAfter(now, apUntil) && WiFi.status() == WL_CONNECTED) stopAP();
+
+  if (cfg.ssid[0] == 0) {
+    if (!apStarted) startAP();
+    return;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiTrialAt = 0;
+    if (!servicesReady) {
+      servicesReady = true;
+      Serial.printf("[wifi] %s, IP %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+      MDNS.begin(DEVICE_HOSTNAME);
+      MDNS.addService("http", "tcp", 80);
+      configTime(TZ_OFFSET_SEC, 0, NTP_SERVER1, NTP_SERVER2);   // часы из интернета
+      ArduinoOTA.setHostname(DEVICE_HOSTNAME);
+      if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.setPassword(OTA_PASSWORD);
+      ArduinoOTA.begin();
+      otaEnabled = true;
+    }
+    return;
+  }
+
+  if (wifiTrialAt && timeAfter(now, wifiTrialAt)) {
+    wifiTrialAt = 0;
+    Serial.println(F("[wifi] AP+STA не подключился, перезагрузка"));
+    restartAt = now + 100;
+    return;
+  }
+
+  if (timeAfter(now, lastWifiTry + 20000UL)) {
+    lastWifiTry = now;
+    WiFi.begin(cfg.ssid, cfg.pass);
+  }
+}
+
+// --------------------------------------------------------------------- UDP
+static void udpSendBroadcast(const char *msg) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  IPAddress ip   = WiFi.localIP();
+  IPAddress mask = WiFi.subnetMask();
+  IPAddress bc;
+  for (int i = 0; i < 4; i++) bc[i] = ip[i] | (uint8_t)~mask[i];
+
+  udp.beginPacket(bc, UDP_PORT);          // широковещательный адрес подсети
+  udp.write(msg);
+  udp.endPacket();
+
+  udp.beginPacket(IPAddress(255, 255, 255, 255), UDP_PORT);  // и общий broadcast
+  udp.write(msg);
+  udp.endPacket();
+}
+
+#if ROLE == ROLE_SENSOR
+static void sendCommand(uint32_t now) {
+  char buf[64];
+  snprintf(buf, sizeof(buf), "TS1 %s %s %.2f",
+           cfg.token, relayOn ? "ON" : "OFF", sensorOk ? tempC : -99.0f);
+  udpSendBroadcast(buf);
+  lastSendMs = now;
+  sentOnce   = true;
+  sentHeat   = relayOn;
+}
+
+static void handleAck(char *line, uint32_t now) {
+  char *tok[6];
+  int n = 0;
+  for (char *p = strtok(line, " "); p && n < 6; p = strtok(NULL, " ")) tok[n++] = p;
+  if (n < 4) return;
+  if (strcmp(tok[0], "TS1") || strcmp(tok[1], cfg.token) || strcmp(tok[2], "ACK")) return;
+  remoteRelay = (atoi(tok[3]) != 0);
+  lastAckMs   = now;
+}
+#else
+static void handleCommand(char *line, IPAddress from, uint16_t fromPort, uint32_t now) {
+  char *tok[6];
+  int n = 0;
+  for (char *p = strtok(line, " "); p && n < 6; p = strtok(NULL, " ")) tok[n++] = p;
+  if (n < 3) return;
+  if (strcmp(tok[0], "TS1") || strcmp(tok[1], cfg.token)) return;
+
+  bool on = (strcmp(tok[2], "ON") == 0);
+  if (!on && strcmp(tok[2], "OFF") != 0) return;   // не ON и не OFF — игнорируем
+
+  if (n >= 4) remoteTemp = atof(tok[3]);
+
+  setRelay(on);
+  lastCmdMs = now;                 // именно now из loop(), иначе сторож увидит «будущее»
+  strncpy(lastCmdTxt, on ? "ON" : "OFF", sizeof(lastCmdTxt) - 1);
+
+  char ack[64];
+  snprintf(ack, sizeof(ack), "TS1 %s ACK %d 0", cfg.token, relayOn ? 1 : 0);
+  udp.beginPacket(from, fromPort);
+  udp.write(ack);
+  udp.endPacket();
+}
+#endif
+
+static void udpTick(uint32_t now) {
+  int size = udp.parsePacket();
+  while (size > 0) {
+    char buf[96];
+    int n = udp.read(buf, sizeof(buf) - 1);
+    if (n > 0) {
+      buf[n] = 0;
+#if ROLE == ROLE_SENSOR
+      handleAck(buf, now);
+#else
+      handleCommand(buf, udp.remoteIP(), udp.remotePort(), now);
+#endif
+    }
+    size = udp.parsePacket();
+  }
+}
+
+// ------------------------------------------------------- логика датчика
+#if ROLE == ROLE_SENSOR
+void sensorTick(uint32_t now) {
+  if (convPending) {
+    if (timeAfter(now, convStart + CONV_TIME_MS)) {
+      convPending = false;
+      if (sensors.getDeviceCount() == 0) {
+        Serial.println(F("[ds] датчик не найден"));
+        lastScanMs = now;
+      } else {
+        float t = sensors.getTempCByIndex(0);
+        if (t == DEVICE_DISCONNECTED_C || t < -55.0f || t > 125.0f) {
+          Serial.println(F("[ds] ошибка чтения"));
+        } else {
+          tempC      = t + cfg.offset;
+          sensorOk   = true;
+          lastGoodMs = now;
+        }
+      }
+    }
+    return;
+  }
+
+  if (sensors.getDeviceCount() == 0) {
+    if (!timeAfter(now, lastScanMs + MEASURE_PERIOD)) return;
+    lastScanMs = now;
+    sensors.begin();
+    if (sensors.getDeviceCount() == 0) return;
+  }
+
+  if (sensorOk && !timeAfter(lastGoodMs + SENSOR_LOST_MS, now)) sensorOk = false;
+
+  if (!timeAfter(now, measureAt + MEASURE_PERIOD)) return;
+  measureAt = now;
+  sensors.requestTemperatures();
+  convPending = true;
+  convStart   = now;
+}
+
+void controlTick(uint32_t now) {
+  if (!sensorOk || isnan(tempC)) {
+    if (relayOn) { setRelay(false); markSwitch(); }
+    return;
+  }
+
+  bool wantHeat = false;
+  bool wantIdle = false;
+
+  if (cfg.mode == MODE_HEAT) {
+    wantHeat = (tempC <= effTarget - cfg.hysteresis * 0.5f);
+    wantIdle = (tempC >= effTarget + cfg.hysteresis * 0.5f);
+  } else {
+    wantIdle = true;
+  }
+
+  uint32_t sinceSwitch = now - lastSwitchMs;
+
+  if (relayOn) {
+    if (wantIdle && sinceSwitch >= (uint32_t)cfg.minOnSec * 1000UL) { setRelay(false); markSwitch(); }
+  } else {
+    if (wantHeat && sinceSwitch >= (uint32_t)cfg.minOffSec * 1000UL) { setRelay(true); markSwitch(); }
+  }
+}
+
+void commTick(uint32_t now) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  // подтверждение от реле свежее и совпадает с тем, что мы хотим?
+  bool ackFresh  = lastAckMs && ((uint32_t)(now - lastAckMs) < 5000UL);
+  bool confirmed = ackFresh && (remoteRelay == relayOn);
+
+  bool changed = (!sentOnce) || (sentHeat != relayOn);
+
+  // пока реле не подтвердило — долбим раз в секунду, иначе обычный пульс
+  uint32_t interval = confirmed ? HEARTBEAT_MS : 1000UL;
+
+  if (changed || timeAfter(now, lastSendMs + interval)) sendCommand(now);
+}
+#else
+void relayTick(uint32_t now) {
+  // сторожевой таймер: нет команд 5 минут -> обесточиваем котёл.
+  // Сравнение знаковое: если lastCmdMs окажется «в будущем», это не авария.
+  if (lastCmdMs && (int32_t)(now - lastCmdMs) > (int32_t)RELAY_TIMEOUT_MS && relayOn) {
+    setRelay(false);
+    Serial.println(F("[relay] нет связи 5 минут — выключено"));
+  }
+}
+#endif
+
+// ------------------------------------------------------------------ HTTP
+void sendStateJson() {
+  String j;
+  j.reserve(420);
+
+#if ROLE == ROLE_SENSOR
+  j += F("{\"t\":");
+  if (sensorOk && !isnan(tempC)) j += String(tempC, 2); else j += F("null");
+  j += F(",\"target\":");  j += String(cfg.target, 1);
+  j += F(",\"hyst\":");    j += String(cfg.hysteresis, 2);
+  j += F(",\"minon\":");   j += String(cfg.minOnSec);
+  j += F(",\"minoff\":");  j += String(cfg.minOffSec);
+  j += F(",\"offset\":");  j += String(cfg.offset, 2);
+  j += F(",\"mode\":");    j += String(cfg.mode);
+  j += F(",\"etarget\":"); j += String(effTarget, 1);
+  j += F(",\"sched\":");   j += String(cfg.schedEnabled ? 1 : 0);
+  j += F(",\"tsync\":");   j += String(timeSynced() ? 1 : 0);
+  {
+    int wd, hh, mm;
+    if (getLocalTime(wd, hh, mm)) {
+      char clk[6];
+      snprintf(clk, sizeof(clk), "%02d:%02d", hh, mm);
+      j += F(",\"clock\":\""); j += clk; j += '"';
+      j += F(",\"wd\":");      j += String(wd);
+    } else {
+      j += F(",\"clock\":\"--:--\",\"wd\":-1");
+    }
+  }
+  j += F(",\"relay\":");   j += String(relayOn ? 1 : 0);
+  j += F(",\"sensor\":");  j += String(sensorOk ? 1 : 0);
+  j += F(",\"remote\":");  j += String((lastAckMs && timeAfter(lastAckMs + ACK_FRESH_MS, millis())) ? 1 : 0);
+  j += F(",\"age\":");     j += String(lastAckMs ? (millis() - lastAckMs) / 1000UL : 0);
+  j += F(",\"min_on_left\":");  j += String(relayOn  ? max(0L, (long)cfg.minOnSec  - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
+  j += F(",\"min_off_left\":"); j += String(!relayOn ? max(0L, (long)cfg.minOffSec - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
+#else
+  j += F("{\"relay\":");   j += String(relayOn ? 1 : 0);
+  j += F(",\"cmd\":\"");   j += lastCmdTxt; j += '"';
+  j += F(",\"t\":");
+  if (!isnan(remoteTemp) && remoteTemp > -50) j += String(remoteTemp, 1); else j += F("null");
+  j += F(",\"age\":");     j += String(lastCmdMs ? (millis() - lastCmdMs) / 1000UL : 0);
+  j += F(",\"remote\":");  j += String((lastCmdMs && timeAfter(lastCmdMs + ACK_FRESH_MS, millis())) ? 1 : 0);
+#endif
+
+  j += F(",\"ap\":");       j += String(apStarted ? 1 : 0);
+  j += F(",\"apssid\":\""); j += (apStarted ? apNameBuf : ""); j += '"';
+  j += F(",\"appass\":\""); j += (apStarted ? AP_PASSWORD : ""); j += '"';
+  j += F(",\"rssi\":");     j += String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  j += F(",\"ssid\":\"");   j += (WiFi.status() == WL_CONNECTED ? WiFi.SSID() : cfg.ssid); j += '"';
+  j += F(",\"ip\":\"");     j += (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString()
+                                                              : WiFi.softAPIP().toString()); j += '"';
+  j += F(",\"up\":");       j += String((millis() - bootMs) / 1000UL);
+  j += F(",\"ver\":\"");    j += F(FW_VERSION); j += '"';
+#if ROLE == ROLE_SENSOR
+  j += F(",\"role\":\"sensor\"");
+#else
+  j += F(",\"role\":\"relay\"");
+#endif
+  j += '}';
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+void handleRoot() {
+  server.sendHeader("Cache-Control", "no-store, max-age=0");
+  server.send_P(200, "text/html", INDEX_HTML);
+}
+
+#if ROLE == ROLE_SENSOR
+void handleSet() {
+  if (server.hasArg("target")) {
+    float v = server.arg("target").toFloat();
+    if (v >= TEMP_MIN && v <= TEMP_MAX) {
+      int wd, hh, mm;
+      if (cfg.schedEnabled && getLocalTime(wd, hh, mm) && cfg.sched[wd].n > 0) {
+        // правим температуру текущего периода, иначе расписание тут же её перезапишет
+        SchedDay &d = cfg.sched[wd];
+        int nowMin = hh * 60 + mm;
+        int idx = 0;
+        for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
+        d.tempHalf[idx] = (uint8_t)lroundf(v * 2);
+      } else {
+        cfg.target = v;
+      }
+      scheduleSave();
+    }
+  }
+  if (server.hasArg("hyst")) {
+    float v = server.arg("hyst").toFloat();
+    if (v >= HYST_MIN && v <= HYST_MAX) { cfg.hysteresis = v; scheduleSave(); }
+  }
+  if (server.hasArg("minon")) {
+    long v = server.arg("minon").toInt();
+    if (v >= 0 && v <= MIN_ON_MAX) { cfg.minOnSec = (uint16_t)v; scheduleSave(); }
+  }
+  if (server.hasArg("minoff")) {
+    long v = server.arg("minoff").toInt();
+    if (v >= 0 && v <= MIN_OFF_MAX) { cfg.minOffSec = (uint16_t)v; scheduleSave(); }
+  }
+  if (server.hasArg("offset")) {
+    float v = server.arg("offset").toFloat();
+    if (v >= OFFSET_MIN && v <= OFFSET_MAX) { cfg.offset = v; scheduleSave(); }
+  }
+  if (server.hasArg("mode")) {
+    int m = server.arg("mode").toInt();
+    if (m == MODE_OFF || m == MODE_HEAT) {
+      // «Выключено» — ручная команда, гасим сразу, не дожидаясь мин. работы
+      if (cfg.mode != m && m == MODE_OFF) { setRelay(false); markSwitch(); }
+      cfg.mode = (uint8_t)m;
+      scheduleSave();
+    }
+  }
+  recomputeTarget();          // расписание могло измениться
+  controlTick(millis());
+  commTick(millis());
+  sendStateJson();
+}
+
+// ------------------------------------------------------------- расписание
+void sendSchedJson() {
+  String j;
+  j.reserve(600);
+  j += F("{\"enabled\":"); j += String(cfg.schedEnabled ? 1 : 0);
+  j += F(",\"days\":[");
+  for (int d = 0; d < 7; d++) {
+    if (d) j += ',';
+    j += F("{\"e\":[");
+    for (int i = 0; i < cfg.sched[d].n; i++) {
+      if (i) j += ',';
+      j += '[';
+      j += String(cfg.sched[d].minute[i]);
+      j += ',';
+      j += String(cfg.sched[d].tempHalf[i] / 2.0f, 1);
+      j += ']';
+    }
+    j += F("]}");
+  }
+  j += F("]}");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+void handleSched() {
+  bool changed = false;
+
+  if (server.hasArg("enabled")) {
+    cfg.schedEnabled = server.arg("enabled").toInt() ? 1 : 0;
+    changed = true;
+  }
+
+  if (server.hasArg("day") && server.hasArg("list")) {
+    int d = server.arg("day").toInt();
+    if (d >= 0 && d < 7) {
+      SchedDay nd;
+      nd.n = 0;
+      String list = server.arg("list");
+      int pos = 0;
+      while (pos <= (int)list.length() && nd.n < MAX_EVENTS) {
+        int comma = list.indexOf(',', pos);
+        String item = (comma < 0) ? list.substring(pos) : list.substring(pos, comma);
+        item.trim();
+        int colon = item.indexOf(':');
+        if (colon > 0) {
+          int m = item.substring(0, colon).toInt();
+          float t = item.substring(colon + 1).toFloat();
+          if (m >= 0 && m < 1440 && t >= TEMP_MIN && t <= TEMP_MAX) {
+            nd.minute[nd.n]   = (uint16_t)m;
+            nd.tempHalf[nd.n] = (uint8_t)lroundf(t * 2);
+            nd.n++;
+          }
+        }
+        if (comma < 0) break;
+        pos = comma + 1;
+      }
+      // сортируем по времени — так проще искать текущий период
+      for (int i = 1; i < nd.n; i++) {
+        for (int k = i; k > 0 && nd.minute[k] < nd.minute[k - 1]; k--) {
+          uint16_t tm = nd.minute[k];  nd.minute[k]   = nd.minute[k - 1]; nd.minute[k - 1] = tm;
+          uint8_t  tt = nd.tempHalf[k]; nd.tempHalf[k] = nd.tempHalf[k - 1]; nd.tempHalf[k - 1] = tt;
+        }
+      }
+      cfg.sched[d] = nd;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    scheduleSave();
+    recomputeTarget();
+  }
+  sendSchedJson();
+}
+#endif
+
+void handleWifi() {
+  if (!server.hasArg("ssid")) {
+    server.send(400, "application/json", "{\"ok\":0,\"err\":\"no ssid\"}");
+    return;
+  }
+  String ssid = server.arg("ssid");
+  String pass = server.hasArg("pass") ? server.arg("pass") : String("");
+  ssid.trim();
+  if (ssid.length() == 0 || ssid.length() > 32 || pass.length() > 63) {
+    server.send(400, "application/json", "{\"ok\":0,\"err\":\"bad params\"}");
+    return;
+  }
+  copyStr(cfg.ssid, sizeof(cfg.ssid), ssid);
+  copyStr(cfg.pass, sizeof(cfg.pass), pass);
+  saveSettings();
+
+  WiFi.disconnect();
+  WiFi.begin(cfg.ssid, cfg.pass);
+  lastWifiTry = millis();
+  wifiTrialAt = millis() + 25000UL;
+
+  server.send(200, "application/json", "{\"ok\":1}");
+}
+
+void handleScan() {
+  int n = WiFi.scanNetworks();
+  String j = "[";
+  bool first = true;
+  for (int i = 0; i < n && i < 12; i++) {
+    String s = WiFi.SSID(i);
+    s.replace("\"", "'");
+    if (s.length() == 0) continue;
+    if (!first) j += ',';
+    first = false;
+    j += F("{\"n\":\""); j += s;
+    j += F("\",\"r\":"); j += String(WiFi.RSSI(i));
+    j += F(",\"e\":");   j += String(WiFi.encryptionType(i) == ENC_TYPE_NONE ? 0 : 1);
+    j += '}';
+  }
+  j += ']';
+  WiFi.scanDelete();
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+void handleApMode() {
+  char name[33];
+  makeApName(name, sizeof(name));
+
+  String j = F("{\"ok\":1,\"apssid\":\"");
+  j += name;
+  j += F("\",\"appass\":\"");
+  j += AP_PASSWORD;
+  j += F("\",\"apip\":\"192.168.4.1\"}");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+
+  if (!apStarted) {
+    strncpy(apNameBuf, name, sizeof(apNameBuf) - 1);
+    apAt = millis() + 400;
+  }
+}
+
+void handleForgetWifi() {
+  cfg.ssid[0] = 0;
+  cfg.pass[0] = 0;
+  saveSettings();
+  server.send(200, "application/json", "{\"ok\":1}");
+  restartAt = millis() + 1000;
+}
+
+void handleReboot() {
+  server.send(200, "application/json", "{\"ok\":1}");
+  restartAt = millis() + 800;
+}
+
+void handleNotFound() {
+  if (apStarted) {
+    server.sendHeader("Location", "/", true);
+    server.send(302, "text/plain", "");
+    return;
+  }
+  server.send(404, "text/plain", "Not found");
+}
+
+// ------------------------------------------------------------------- setup
+void setup() {
+  // реле должно быть обесточено всегда: и в роли исполнителя, и в роли датчика
+  pinMode(PIN_RELAY, OUTPUT);
+  digitalWrite(PIN_RELAY, !RELAY_ON_LEVEL);
+
+  Serial.begin(115200);
+  Serial.println();
+#if ROLE == ROLE_SENSOR
+  Serial.printf("\nТермостат v%s — блок ДАТЧИКА\n", FW_VERSION);
+#else
+  Serial.printf("\nТермостат v%s — блок РЕЛЕ\n", FW_VERSION);
+#endif
+
+  bootMs       = millis();
+  lastWifiTry  = bootMs;
+
+  loadSettings();
+
+  Serial.printf("[cfg] токен: %s\n", cfg.token);
+
+#if ROLE == ROLE_SENSOR
+  lastSwitchMs = bootMs;
+  sensors.begin();
+  sensors.setWaitForConversion(false);
+  sensors.setResolution(11);
+  lastScanMs = millis();
+  Serial.printf("[ds] найдено датчиков: %d\n", sensors.getDeviceCount());
+  recomputeTarget();
+#endif
+
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.hostname(DEVICE_HOSTNAME);
+  WiFi.begin(cfg.ssid, cfg.pass);
+
+  server.on("/",             HTTP_GET, handleRoot);
+  server.on("/api/state",    HTTP_GET, sendStateJson);
+#if ROLE == ROLE_SENSOR
+  server.on("/api/set",      HTTP_GET, handleSet);
+  server.on("/api/sched",    HTTP_GET, handleSched);
+#endif
+  server.on("/api/wifi",     HTTP_GET, handleWifi);
+  server.on("/api/scan",     HTTP_GET, handleScan);
+  server.on("/api/apmode",   HTTP_GET, handleApMode);
+  server.on("/api/forget",   HTTP_GET, handleForgetWifi);
+  server.on("/api/reboot",   HTTP_GET, handleReboot);
+  server.onNotFound(handleNotFound);
+  server.begin();
+
+  udp.begin(UDP_PORT);
+}
+
+// -------------------------------------------------------------------- loop
+void loop() {
+  uint32_t now = millis();
+
+  if (restartAt && timeAfter(now, restartAt)) {
+    Serial.println(F("[sys] перезагрузка"));
+    delay(100);
+    ESP.restart();
+  }
+  if (savePending && timeAfter(now, saveAt)) {
+    savePending = false;
+    saveSettings();
+  }
+
+  if (otaEnabled) ArduinoOTA.handle();
+  server.handleClient();
+  if (servicesReady) MDNS.update();
+
+  udpTick(now);
+
+#if ROLE == ROLE_SENSOR
+  static uint32_t schedAt = 0;
+  if (timeAfter(now, schedAt + 1000UL)) { schedAt = now; recomputeTarget(); }
+  sensorTick(now);
+  controlTick(now);
+  commTick(now);
+#else
+  relayTick(now);
+#endif
+
+  netTick(now);
+
+  static uint32_t lastLog = 0;
+  if (timeAfter(now, lastLog + 300000UL)) {
+    lastLog = now;
+#if ROLE == ROLE_SENSOR
+    Serial.printf("[stat] T=%.1f уставка=%.1f реле=%d датчик=%d связь=%luс\n",
+                  sensorOk ? tempC : -99.0f, cfg.target, relayOn, sensorOk ? 1 : 0,
+                  lastAckMs ? (millis() - lastAckMs) / 1000UL : 99999UL);
+#else
+    Serial.printf("[stat] реле=%d команда %luс назад T=%.1f\n",
+                  relayOn, lastCmdMs ? (millis() - lastCmdMs) / 1000UL : 99999UL,
+                  isnan(remoteTemp) ? -99.0f : remoteTemp);
+#endif
+  }
+
+  yield();
+}
