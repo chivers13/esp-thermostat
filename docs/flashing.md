@@ -198,16 +198,21 @@ arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-option
   --upload-field password=ВАШ_ПАРОЛЬ firmware/thermostat2
 ```
 
-Если пароль пустой — параметр `--upload-field` не нужен. `arduino-cli upload`
-пересобирает скетч, поэтому для реле добавьте
-`--build-property "compiler.cpp.extra_flags=-DROLE=2"` — иначе зальёте в него
-роль датчика.
+Поле `--upload-field password=` указывайте всегда. Если пароль пустой —
+оставьте значение пустым (`--upload-field password=`), иначе CLI пытается
+спросить пароль и в неинтерактивном режиме завершается ошибкой.
+
+`arduino-cli upload` сам пересобирает скетч и **не принимает**
+`--build-property`. Для реле сначала соберите бинарник с `-DROLE=2`
+(см. раздел 8), а потом заливайте его через `--input-file`.
 
 Если CLI не находит сетевой порт (не установлен mDNS-discovery), можно залить
-готовый `.bin` напрямую через `espota.py` из ядра ESP8266:
+готовый `.bin` напрямую через `espota.py` из ядра ESP8266. Используйте
+системный Python 3.11, а не встроенный в ядро 3.7:
 
 ```powershell
-python espota.py -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.2.bin
+python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tools\espota.py" `
+  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.2.bin
 ```
 
 Успех — строка `Result: OK` (у `espota.py` — `100%` без ошибок), после чего
@@ -227,3 +232,60 @@ python espota.py -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.2.bin
 * **Сброс к заводским настройкам**: `http://<IP>/api/set?target=...` не поможет —
   проще стереть EEPROM: залить скетч `EEPROM.write(0,0)` или в Arduino IDE
   *Инструменты → Erase Flash: All Flash Contents* при прошивке.
+
+---
+
+## 9. Если сборка или OTA не работают
+
+**Где что лежит (Windows).**
+
+* ядро ESP8266 3.1.2 — `%LOCALAPPDATA%\Arduino15\packages\esp8266\hardware\esp8266\3.1.2`;
+* библиотеки — `%USERPROFILE%\Documents\Arduino\libraries`: OneWire 2.3.7,
+  DallasTemperature 3.9.1;
+* служебные инструменты Arduino — `%LOCALAPPDATA%\Arduino15\packages\builtin\tools`:
+  ctags 5.8-arduino11, serial-discovery, mdns-discovery;
+* Arduino CLI 1.6.0 — `C:\Program Files\Arduino CLI\arduino-cli.exe`
+  (в новых терминалах доступен как `arduino-cli`).
+
+Проверка: `arduino-cli core list` должен показать `esp8266:esp8266 3.1.2`.
+
+**`Download failed ... 403 Forbidden` от `downloads.arduino.cc`.**
+
+Cloudflare блокирует хост на уровне сети/VPN/провайдера — это не ошибка
+проекта. Если ядро и библиотеки уже установлены, сборка и заливка работают.
+`arduino-cli` при этом может вернуть код 1 даже после успешной сборки:
+ориентируйтесь на наличие `.bin` и итоговые строки компилятора, а не на код
+возврата.
+
+Из-за той же блокировки не работает Library Manager. Библиотеки ставятся
+с GitHub:
+
+```powershell
+git clone --depth 1 --branch v2.3.7 https://github.com/PaulStoffregen/OneWire.git `
+  "$env:USERPROFILE\Documents\Arduino\libraries\OneWire"
+git clone --depth 1 --branch 3.9.1 https://github.com/milesburton/Arduino-Temperature-Control-Library.git `
+  "$env:USERPROFILE\Documents\Arduino\libraries\DallasTemperature"
+```
+
+**Сборка падает: `ctags: executable file not found`.**
+
+Arduino IDE скачивает `ctags` с `downloads.arduino.cc` при первом запуске.
+Если хост заблокирован, инструмента не будет: положите `ctags.exe` версии
+5.8-arduino11 в
+`%LOCALAPPDATA%\Arduino15\packages\builtin\tools\ctags\5.8-arduino11\`.
+Временно можно обойтись флагом
+`--build-property "runtime.tools.ctags.path=<папка с ctags>"`.
+
+**`arduino-cli upload` пишет «порт не найден» или не видит сетевой порт.**
+
+Нет `mdns-discovery` (для OTA) или `serial-discovery` (для COM). Они кладутся
+в `%LOCALAPPDATA%\Arduino15\packages\builtin\tools\mdns-discovery\<версия>\`
+и `...\serial-discovery\<версия>\`. Проверка: `arduino-cli board list` —
+должны появиться строки `IP network Network Port` и COM-порты.
+
+Если восстановить discovery нечем, заливайте через `espota.py` (см. раздел 7).
+
+**После обновления библиотек пропал DS18B20.**
+
+OneWire 2.3.8 не находит датчик. Нужна **строго 2.3.7**, DallasTemperature
+**3.9.1**. Не обновляйте эти две библиотеки без проверки на живой плате.

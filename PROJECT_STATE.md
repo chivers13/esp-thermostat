@@ -165,7 +165,21 @@ arduino-cli compile --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
 ```
 
 Первая прошивка — по проводу (CH340 + переходник ESP-01, GPIO0 → GND при
-включении). Дальше можно по воздуху: `arduino-cli upload -p <IP> ...`.
+включении). Дальше можно по воздуху. OTA проверено с Arduino CLI 1.6.0:
+
+```powershell
+arduino-cli upload -p <IP> --fqbn esp8266:esp8266:generic `
+  --board-options "eesz=1M64" --upload-field password= `
+  --input-file firmware/bin/sensor-2.2.bin
+```
+
+Поле `password=` указывается даже при пустом `OTA_PASSWORD`, иначе CLI
+пытается спросить пароль. Ошибки `Download failed ... 403` от
+`downloads.arduino.cc` — сетевая блокировка, на сборку не влияют; подробности
+в `docs/flashing.md`, раздел 9.
+
+Ядро 3.1.2 и служебные инструменты (ctags, serial/mdns-discovery) стоят
+в стандартном `%LOCALAPPDATA%\Arduino15`; временное окружение больше не нужно.
 
 Особенности площадки: этой плате дважды не давалась запись (`C100`,
 несовпадение MD5) — лечится переподключением модуля в переходнике и
