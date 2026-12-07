@@ -129,7 +129,7 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
       <label>Гистерезис, °C<input id="hyst" type="number" step="0.1" min="0.1" max="3"></label>
       <label>Мин. работа, мин<input id="minon" type="number" step="1" min="0" max="30"></label>
       <label>Мин. пауза, мин<input id="minoff" type="number" step="1" min="0" max="60"></label>
-      <label>Коррекция, °C<input id="offset" type="number" step="0.1" min="-3" max="3"></label>
+      <label>Коррекция, °C<input id="offset" type="number" step="0.1" min="-10" max="10"></label>
     </div>
     <button class="save" id="save">Сохранить настройки</button>
     <div class="ok" id="ok1">Сохранено</div>

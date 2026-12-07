@@ -22,8 +22,8 @@
 
 | Библиотека | Автор | Версия |
 |---|---|---|
-| OneWire | Paul Stoffregen | 2.3.7+ |
-| DallasTemperature | Miles Burton | 3.9.0+ |
+| OneWire | Paul Stoffregen | **2.3.7** (2.3.8 не находит DS18B20) |
+| DallasTemperature | Miles Burton | 3.9.1 |
 
 Arduino IDE: *Инструменты → Управление библиотеками* → найти по имени → Установить.
 
@@ -184,7 +184,8 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ## 7. Обновление по воздуху (OTA)
 
-Работает, если в `config.h` задан (или пуст) `OTA_PASSWORD` и устройство в сети.
+Работает, если устройство подключено к домашней сети. OTA не запускается,
+пока блок поднимает только свою точку доступа `Termostat-XXXX`.
 
 **Arduino IDE.** В списке портов появляется сетевой порт
 `termostat at 192.168.1.42 (Generic ESP8266 Module)` — выбираете его и жмёте
@@ -194,10 +195,23 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ```powershell
 arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
-  --upload-field password=ВАШ_ПАРОЛЬ firmware/termostat
+  --upload-field password=ВАШ_ПАРОЛЬ firmware/thermostat2
 ```
 
-Если пароль пустой — параметр `--upload-field` не нужен.
+Если пароль пустой — параметр `--upload-field` не нужен. `arduino-cli upload`
+пересобирает скетч, поэтому для реле добавьте
+`--build-property "compiler.cpp.extra_flags=-DROLE=2"` — иначе зальёте в него
+роль датчика.
+
+Если CLI не находит сетевой порт (не установлен mDNS-discovery), можно залить
+готовый `.bin` напрямую через `espota.py` из ядра ESP8266:
+
+```powershell
+python espota.py -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.2.bin
+```
+
+Успех — строка `Result: OK` (у `espota.py` — `100%` без ошибок), после чего
+блок перезагружается и через несколько секунд снова отвечает на странице.
 
 Во время обновления реле остаётся в том состоянии, в котором было; после
 перезагрузки термостат выдержит минимальную паузу и продолжит работу.

@@ -22,11 +22,11 @@
 #define PIN_ONEWIRE     2       // GPIO2 — DS18B20 (только в роли датчика)
 
 // ------------------------------------------------------------- устройство ---
-#define FW_VERSION      "2.0"
-
 #if ROLE == ROLE_RELAY
+  #define FW_VERSION      "2.0"           // версия блока реле
   #define DEVICE_HOSTNAME "rele"          // http://rele.local
 #else
+  #define FW_VERSION      "2.2"           // версия блока датчика
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 
@@ -62,7 +62,7 @@
 #define TEMP_MAX  30.0f
 #define HYST_MIN   0.1f
 #define HYST_MAX   3.0f
-#define OFFSET_MIN (-3.0f)
-#define OFFSET_MAX  (3.0f)
+#define OFFSET_MIN (-10.0f)
+#define OFFSET_MAX  (10.0f)
 #define MIN_ON_MAX  1800
 #define MIN_OFF_MAX 3600

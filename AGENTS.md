@@ -16,7 +16,7 @@
 | `firmware/thermostat2/config.h` | роль, пины, токен, Wi-Fi по умолчанию, часовой пояс |
 | `firmware/thermostat2/webui.h` | две HTML-страницы (датчик и реле) в PROGMEM |
 | `firmware/termostat/` | старая одноплатная версия (v1), только для отката |
-| `firmware/bin/` | готовые бинарники: `sensor-2.1.bin`, `relay-2.0.bin`, `termostat-1.0.bin` |
+| `firmware/bin/` | готовые бинарники: `sensor-2.2.bin`, `relay-2.0.bin`, `termostat-1.0.bin` |
 | `docs/wiring.md` | пайка, распиновка ESP-01S, как найти площадки прозвонкой |
 | `docs/boiler.md` | подключение к котлу, проверка клемм, настройки котла |
 | `docs/flashing.md` | первая прошивка (CH340), OTA |
@@ -38,7 +38,8 @@ arduino-cli compile --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
 arduino-cli upload -p COM4 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" firmware/thermostat2
 ```
 
-Библиотеки: OneWire 2.3.7+, DallasTemperature 3.9+. Ядро `esp8266:esp8266` 3.1.2.
+Библиотеки: OneWire **строго 2.3.7** (2.3.8 не находит DS18B20), DallasTemperature
+3.9.1. Ядро `esp8266:esp8266` 3.1.2.
 Flash обязательно `1M64` (1 МБ, FS 64 КБ, OTA ~470 КБ).
 
 ## Правила, которые нельзя нарушать
