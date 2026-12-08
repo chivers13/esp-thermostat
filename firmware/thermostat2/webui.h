@@ -54,6 +54,18 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border:0;border-radiu
 .tab{flex:1;padding:11px 8px;border-radius:12px;border:1px solid var(--line);background:#1a222c;
 color:var(--mut);font-size:14px;font-weight:500;cursor:pointer}
 .tab.active{background:rgba(255,138,61,.15);border-color:rgba(255,138,61,.5);color:var(--acc)}
+.ovrsel{display:none;gap:6px;margin:8px 0 2px}
+.ovrsel.show{display:flex}
+.chip{flex:1;padding:8px 4px;border-radius:10px;border:1px solid var(--line);background:#1a222c;
+color:var(--mut);font-size:12.5px;cursor:pointer;white-space:nowrap;font-family:inherit}
+.chip.active{background:rgba(90,169,255,.15);border-color:rgba(90,169,255,.5);color:var(--blue)}
+.ovrbar{display:none;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;
+background:rgba(90,169,255,.1);border:1px solid rgba(90,169,255,.3);border-radius:12px;
+padding:8px 10px;font-size:12.5px;color:#9fc7ff}
+.ovrbar.show{display:flex}
+.ovrbar span{flex:1}
+.ovrbar button{background:none;border:0;color:#9fc7ff;text-decoration:underline;
+font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
 .note{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:6px 0 0}
 .link{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 2px}
 .link.bad{color:var(--err)}
@@ -113,6 +125,18 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
   </div>
 
   <input type="range" id="slider" min="5" max="30" step="0.5" value="21">
+
+  <div class="ovrsel" id="ovrsel">
+    <button class="chip" data-m="event">до события</button>
+    <button class="chip" data-m="60">1 ч</button>
+    <button class="chip" data-m="120">2 ч</button>
+    <button class="chip" data-m="240">4 ч</button>
+    <button class="chip" data-m="indef">∞</button>
+  </div>
+  <div class="ovrbar" id="ovrbar">
+    <span id="ovrtxt"></span>
+    <button id="ovrclear">вернуть</button>
+  </div>
 
   <div class="modes">
     <button class="tab" id="bHeat">Обогрев</button>
@@ -176,6 +200,7 @@ var $=function(i){return document.getElementById(i)};
 var st=null, lock=0, timer=0;
 var dirtyFields={};                      // какие поля настроек правит пользователь
 var schedDirty=false, schTimer=0;
+var ovrMode='event';                     // длительность оверрайда, выбранная на странице
 
 function setPill(){
   if(!st) return;
@@ -196,7 +221,7 @@ function fmtUp(s){
   return r+m+' мин';
 }
 
-function curT(){ return st ? ((st.sched && st.tsync) ? st.etarget : st.target) : 21; }
+function curT(){ return st ? ((st.ovr || (st.sched && st.tsync)) ? st.etarget : st.target) : 21; }
 
 function render(){
   if(!st) return;
@@ -207,7 +232,28 @@ function render(){
     $('tset').textContent = tgt.toFixed(1);
     $('slider').value = tgt;
   }
-  $('tlabel').textContent = (st.sched && st.tsync) ? 'по расписанию' : 'цель';
+  $('tlabel').textContent = st.ovr ? 'оверрайд' : ((st.sched && st.tsync) ? 'по расписанию' : 'цель');
+
+  // выбор длительности нужен только когда расписание работает
+  $('ovrsel').className = 'ovrsel' + ((st.sched && st.tsync) ? ' show' : '');
+  var chips = document.querySelectorAll('.chip');
+  for (var ci = 0; ci < chips.length; ci++)
+    chips[ci].className = 'chip' + (chips[ci].getAttribute('data-m') === ovrMode ? ' active' : '');
+
+  if (st.ovr) {
+    var otxt = 'оверрайд ' + Number(st.ovrt).toFixed(1) + ' °C';
+    if (st.ovruntil) {
+      var od = new Date(st.ovruntil * 1000);
+      otxt += ' · до ' + ('0' + od.getHours()).slice(-2) + ':' + ('0' + od.getMinutes()).slice(-2);
+    } else {
+      otxt += ' · бессрочно';
+    }
+    if (st.sched) otxt += ' · по расписанию ' + Number(st.schedt).toFixed(1);
+    $('ovrtxt').textContent = otxt;
+    $('ovrbar').className = 'ovrbar show';
+  } else {
+    $('ovrbar').className = 'ovrbar';
+  }
   if($('clk')) $('clk').innerHTML = st.tsync
     ? 'сейчас <b>'+st.clock+'</b> · '+['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][st.wd]
     : 'время не синхронизировано (нет интернета) — расписание не работает';
@@ -278,8 +324,38 @@ function setTarget(v){
   lock=Date.now()+1600;
   $('tset').textContent=v.toFixed(1);
   $('slider').value=v;
-  send('target='+v);
+  // при включённом расписании правим временный оверрайд, а не само расписание
+  if(st && st.sched && st.tsync) sendOvr(v, st.ovr ? 'keep' : ovrMode);
+  else send('target='+v);
 }
+
+function sendOvr(v, mode){
+  var q='target='+v+'&mode='+mode;
+  if(/^[0-9]+$/.test(mode)) q='target='+v+'&mode=minutes&min='+mode;
+  fetch('/api/override?'+q,{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){
+      if(j && j.t!==undefined){ st=j; render(); }
+      else {
+        alert('Нужно синхронизированное время: без часов оверрайд не истечёт. Расписание тоже не работает.');
+        poll();
+      }
+    }).catch(function(){});
+}
+
+$('ovrsel').onclick=function(e){
+  var b=e.target;
+  if(!b || !b.getAttribute) return;
+  var m=b.getAttribute('data-m');
+  if(!m) return;
+  ovrMode=m;
+  if(st && st.ovr) sendOvr(st.ovrt, m);   // оверрайд уже есть — меняем срок
+  render();
+};
+
+$('ovrclear').onclick=function(){
+  fetch('/api/override?clear=1',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){ st=j; render(); });
+};
 
 $('minus').onclick=function(){ setTarget(curT()-0.5); };
 $('plus').onclick =function(){ setTarget(curT()+0.5); };

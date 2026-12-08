@@ -1,0 +1,75 @@
+# ============================================================================
+#  Альтернативная сборка для Home Assistant: БЛОК РЕЛЕ (у котла)
+#
+#  Это НЕ прошивка основного проекта и НЕ совместимо с ней: здесь нет
+#  UDP-протокола TS1, решения принимает Home Assistant (см. README.md).
+#
+#  Железо: ESP-01S + плата ESP-01S Relay v1.0, котёл подключён к COM–NC.
+#  Логика платы: HIGH = катушка обесточена = COM–NC замкнут = котёл ГРЕЕТ;
+#  LOW = катушка под током = «не греть».
+#
+#  Поэтому restore_mode: ALWAYS_OFF — после подачи питания реле в состоянии
+#  «не греть» и ждёт команду от HA. При потере питания блока котёл начнёт
+#  греться (контакт замкнут) — так же, как в основном проекте.
+#
+#  Сборка: esphome run relay-node.yaml
+# ============================================================================
+
+substitutions:
+  device_name: termostat-boiler
+  friendly_name: "Термостат — котёл"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: "ESP-01S + реле котла (COM–NC)"
+
+esp8266:
+  board: esp01_1m
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Termostat-Boiler"
+    password: "12345678"
+
+# Если HA пропал, реле остаётся в последнем состоянии: сеть ESP продолжает
+# работать, команды просто не приходят. Это осознанно: в основном проекте
+# защиту от зависания даёт сторож на 5 минут.
+logger:
+  baud_rate: 115200
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+
+web_server:
+  port: 80
+
+# ------------------------------------------------------------- железо ------
+switch:
+  - platform: gpio
+    id: boiler
+    name: "Котёл"
+    pin:
+      number: GPIO0
+      inverted: false        # включено = HIGH = нагрев (катушка обесточена)
+    restore_mode: ALWAYS_OFF # при старте LOW = катушка под током = «не греть»
+    icon: mdi:fire
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi сигнал"
+    update_interval: 60s
+
+  - platform: uptime
+    name: "Время работы"
+
+button:
+  - platform: restart
+    name: "Перезагрузить"

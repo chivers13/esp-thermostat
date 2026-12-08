@@ -1,0 +1,85 @@
+# ============================================================================
+#  Альтернативная сборка для Home Assistant: БЛОК ДАТЧИКА (комната)
+#
+#  Это НЕ прошивка основного проекта и НЕ совместимо с ней: здесь нет
+#  UDP-протокола TS1, вся логика живёт в Home Assistant (см. README.md).
+#  Для основного варианта используйте firmware/thermostat2 (Arduino).
+#
+#  Железо: ESP-01S + плата ESP-01S Relay v1.0 + DS18B20.
+#  Реле на этой плате не используется, но пин трогать обязательно: на плате
+#  стоит подтяжка затвора 10 кОм вниз, и «ничего не делать» = LOW = катушка
+#  под током. По логике платы HIGH = катушка обесточена, поэтому на старте
+#  принудительно выставляем HIGH.
+#
+#  Сборка: esphome run sensor-node.yaml
+#  Первый раз — по проводу (CH340, GPIO0 на GND при включении), дальше OTA.
+# ============================================================================
+
+substitutions:
+  device_name: termostat-room
+  friendly_name: "Термостат — комната"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  comment: "ESP-01S + DS18B20, реле на плате не используется"
+  on_boot:
+    priority: 800            # раньше Wi-Fi: пин должен быть в безопасности сразу
+    then:
+      - output.turn_on: relay_coil   # HIGH = катушка обесточена
+
+esp8266:
+  board: esp01_1m
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Termostat-Room"
+    password: "12345678"
+
+logger:
+  baud_rate: 115200
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+
+web_server:
+  port: 80
+
+# ------------------------------------------------------------- железо ------
+# GPIO2 — данные DS18B20 (подтяжка 4.7 кОм на 3V3)
+one_wire:
+  - platform: gpio
+    pin: GPIO2
+
+# GPIO0 — катушка неиспользуемого реле; HIGH = обесточена
+output:
+  - platform: gpio
+    pin: GPIO0
+    id: relay_coil
+
+sensor:
+  - platform: dallas_temp
+    id: room_temp
+    name: "Температура в комнате"
+    update_interval: 10s
+    resolution: 11           # 0.125 °C, преобразование ~375 мс — меньше самонагрева
+    filters:
+      - offset: 0.0          # коррекция датчика, °C
+
+  - platform: wifi_signal
+    name: "Wi-Fi сигнал"
+    update_interval: 60s
+
+  - platform: uptime
+    name: "Время работы"
+
+button:
+  - platform: restart
+    name: "Перезагрузить"

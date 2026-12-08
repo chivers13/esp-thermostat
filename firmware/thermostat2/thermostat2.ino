@@ -42,6 +42,7 @@
 // ---------------------------------------------------------------- константы
 #define CFG_MAGIC    0x54534D31UL      // "TSM1"
 #define CFG_VERSION  1
+#define OVR_MARK     0x4F              // маркер: поля оверрайда в EEPROM инициализированы
 #define MODE_OFF     0
 #define MODE_HEAT    1
 
@@ -86,6 +87,12 @@ struct __attribute__((packed)) Settings {
   uint8_t  schedEnabled;
   uint8_t  schedValid;
   SchedDay sched[7];
+  // --- временный оверрайд уставки (добавлен в конец, старые байты не сдвинуты) ---
+  uint8_t  ovrActive;       // 1 = действует
+  uint8_t  ovrTargetHalf;   // температура ×2 (10..60)
+  uint8_t  ovrMark;         // OVR_MARK
+  uint8_t  ovrPad;
+  uint32_t ovrUntil;        // epoch окончания, 0 = бессрочно
 };
 
 Settings cfg;
@@ -127,8 +134,9 @@ bool     relayOn       = false;   // текущее состояние реле 
   bool     sentOnce     = false;
   bool     sentHeat     = false;
   bool     remoteRelay  = false;
-  float    effTarget    = DEF_TARGET;   // температура с учётом расписания
+  float    effTarget    = DEF_TARGET;   // температура с учётом расписания и оверрайда
   bool     effFromSched = false;
+  bool     effFromOvr   = false;        // действует временный оверрайд
 #else
   uint32_t lastCmdMs    = 0;
   float    remoteTemp   = NAN;
@@ -173,19 +181,53 @@ static bool getLocalTime(int &wd, int &hour, int &minute) {
 }
 
 #if ROLE == ROLE_SENSOR
-// какая температура должна быть сейчас с учётом расписания
+void scheduleSave();          // определена ниже
+
+// ближайшее событие расписания в epoch; 0 — событий нет
+static uint32_t nextEventEpoch(int wd, int h, int m) {
+  uint32_t nowE = (uint32_t)time(nullptr);
+  int nowMin = h * 60 + m;
+  SchedDay &d = cfg.sched[wd];
+  for (int i = 0; i < d.n; i++)
+    if (d.minute[i] > nowMin) return nowE + (uint32_t)(d.minute[i] - nowMin) * 60UL;
+  for (int k = 1; k <= 7; k++) {
+    int day = (wd + k) % 7;
+    if (cfg.sched[day].n > 0) {
+      int mins = k * 1440 - nowMin + cfg.sched[day].minute[0];
+      return nowE + (uint32_t)mins * 60UL;
+    }
+  }
+  return 0;
+}
+
+// какая температура должна быть сейчас: оверрайд важнее расписания
 static void recomputeTarget() {
   int wd, h, m;
-  if (cfg.schedEnabled && getLocalTime(wd, h, m)) {
+  bool haveTime = getLocalTime(wd, h, m);
+
+  // оверрайд истекает по часам; без синхронизированного времени он не действует
+  if (cfg.ovrActive && haveTime && cfg.ovrUntil &&
+      (uint32_t)time(nullptr) >= cfg.ovrUntil) {
+    cfg.ovrActive = 0;
+    scheduleSave();
+  }
+
+  if (cfg.ovrActive && haveTime) {
+    effTarget    = cfg.ovrTargetHalf / 2.0f;
+    effFromSched = false;
+    effFromOvr   = true;
+    return;
+  }
+
+  effFromOvr = false;
+  if (cfg.schedEnabled && haveTime && cfg.sched[wd].n > 0) {
     SchedDay &d = cfg.sched[wd];
-    if (d.n > 0) {
-      int nowMin = h * 60 + m;
-      int idx = 0;
-      for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
-      effTarget    = d.tempHalf[idx] / 2.0f;
-      effFromSched = true;
-      return;
-    }
+    int nowMin = h * 60 + m;
+    int idx = 0;
+    for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
+    effTarget    = d.tempHalf[idx] / 2.0f;
+    effFromSched = true;
+    return;
   }
   effTarget    = cfg.target;
   effFromSched = false;
@@ -257,6 +299,19 @@ void loadSettings() {
       }
     }
   }
+
+  // оверрайд: поля добавлены в конец структуры. При первом запуске после
+  // обновления во флеше лежит 0xFF — помечаем и обнуляем, настройки не трогаем.
+  if (cfg.ovrMark != OVR_MARK) {
+    cfg.ovrActive     = 0;
+    cfg.ovrTargetHalf = 0;
+    cfg.ovrPad        = 0;
+    cfg.ovrUntil      = 0;
+    cfg.ovrMark       = OVR_MARK;
+    saveSettings();
+  }
+  if (cfg.ovrTargetHalf < (uint8_t)(TEMP_MIN * 2) ||
+      cfg.ovrTargetHalf > (uint8_t)(TEMP_MAX * 2)) cfg.ovrActive = 0;
 }
 
 void scheduleSave() {
@@ -536,6 +591,28 @@ void sendStateJson() {
   j += F(",\"etarget\":"); j += String(effTarget, 1);
   j += F(",\"sched\":");   j += String(cfg.schedEnabled ? 1 : 0);
   j += F(",\"tsync\":");   j += String(timeSynced() ? 1 : 0);
+  j += F(",\"ovr\":");     j += String(cfg.ovrActive ? 1 : 0);
+  j += F(",\"ovrt\":");    j += String(cfg.ovrTargetHalf / 2.0f, 1);
+  j += F(",\"ovruntil\":"); j += String(cfg.ovrUntil);
+  j += F(",\"ovrleft\":");
+  j += String((cfg.ovrActive && cfg.ovrUntil && (uint32_t)time(nullptr) < cfg.ovrUntil)
+              ? (long)(cfg.ovrUntil - (uint32_t)time(nullptr)) : 0L);
+  j += F(",\"src\":\"");
+  j += effFromOvr ? F("ovr") : (effFromSched ? F("sched") : F("manual"));
+  j += '"';
+  j += F(",\"schedt\":");
+  {
+    float s = cfg.target;
+    int swd, sh, sm;
+    if (cfg.schedEnabled && getLocalTime(swd, sh, sm) && cfg.sched[swd].n > 0) {
+      SchedDay &d = cfg.sched[swd];
+      int nowMin = sh * 60 + sm;
+      int idx = 0;
+      for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
+      s = d.tempHalf[idx] / 2.0f;
+    }
+    j += String(s, 1);
+  }
   {
     int wd, hh, mm;
     if (getLocalTime(wd, hh, mm)) {
@@ -590,20 +667,8 @@ void handleRoot() {
 void handleSet() {
   if (server.hasArg("target")) {
     float v = server.arg("target").toFloat();
-    if (v >= TEMP_MIN && v <= TEMP_MAX) {
-      int wd, hh, mm;
-      if (cfg.schedEnabled && getLocalTime(wd, hh, mm) && cfg.sched[wd].n > 0) {
-        // правим температуру текущего периода, иначе расписание тут же её перезапишет
-        SchedDay &d = cfg.sched[wd];
-        int nowMin = hh * 60 + mm;
-        int idx = 0;
-        for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
-        d.tempHalf[idx] = (uint8_t)lroundf(v * 2);
-      } else {
-        cfg.target = v;
-      }
-      scheduleSave();
-    }
+    // базовая уставка; расписание и оверрайд правятся своими эндпоинтами
+    if (v >= TEMP_MIN && v <= TEMP_MAX) { cfg.target = v; scheduleSave(); }
   }
   if (server.hasArg("hyst")) {
     float v = server.arg("hyst").toFloat();
@@ -626,11 +691,71 @@ void handleSet() {
     if (m == MODE_OFF || m == MODE_HEAT) {
       // «Выключено» — ручная команда, гасим сразу, не дожидаясь мин. работы
       if (cfg.mode != m && m == MODE_OFF) { setRelay(false); markSwitch(); }
+      if (m == MODE_OFF) { cfg.ovrActive = 0; cfg.ovrUntil = 0; }  // оверрайд не нужен
       cfg.mode = (uint8_t)m;
       scheduleSave();
     }
   }
   recomputeTarget();          // расписание могло измениться
+  controlTick(millis());
+  commTick(millis());
+  sendStateJson();
+}
+
+// -------------------------------------------------------- оверрайд (врем.)
+// Временная уставка «поверх» расписания: ± и ползунок на главной больше не
+// переписывают расписание, а задают срок, после которого снова действует оно.
+void handleOverride() {
+  server.sendHeader("Cache-Control", "no-store");
+
+  if (server.hasArg("clear")) {
+    cfg.ovrActive = 0;
+    cfg.ovrUntil  = 0;
+    scheduleSave();
+    recomputeTarget();
+    controlTick(millis());
+    commTick(millis());
+    sendStateJson();
+    return;
+  }
+
+  int wd, hh, mm;
+  if (!getLocalTime(wd, hh, mm)) {
+    server.send(200, "application/json", "{\"ok\":0,\"err\":\"no time\"}");
+    return;
+  }
+
+  float v = server.arg("target").toFloat();
+  if (v < TEMP_MIN || v > TEMP_MAX) {
+    server.send(200, "application/json", "{\"ok\":0,\"err\":\"bad target\"}");
+    return;
+  }
+
+  String mode = server.hasArg("mode") ? server.arg("mode") : String("keep");
+  uint32_t until = 0;
+
+  if (mode == "keep") {
+    if (cfg.ovrActive) until = cfg.ovrUntil;   // продлеваем текущий срок
+    else mode = "event";                       // оверрайда нет — как «до события»
+  }
+  if (mode == "minutes") {
+    long mins = server.arg("min").toInt();
+    if (mins < 5) mins = 5;
+    if (mins > 1440) mins = 1440;
+    until = (uint32_t)time(nullptr) + (uint32_t)mins * 60UL;
+  } else if (mode == "indef") {
+    until = 0;                                 // до смены режима
+  } else if (mode == "event") {
+    until = nextEventEpoch(wd, hh, mm);
+    if (!until) until = (uint32_t)time(nullptr) + 3600UL;   // событий нет — час
+  }
+
+  cfg.ovrActive     = 1;
+  cfg.ovrTargetHalf = (uint8_t)lroundf(v * 2);
+  cfg.ovrUntil      = until;
+  scheduleSave();
+
+  recomputeTarget();
   controlTick(millis());
   commTick(millis());
   sendStateJson();
@@ -665,6 +790,7 @@ void handleSched() {
 
   if (server.hasArg("enabled")) {
     cfg.schedEnabled = server.arg("enabled").toInt() ? 1 : 0;
+    if (!cfg.schedEnabled) { cfg.ovrActive = 0; cfg.ovrUntil = 0; }  // без расписания оверрайд не нужен
     changed = true;
   }
 
@@ -846,6 +972,7 @@ void setup() {
   server.on("/api/state",    HTTP_GET, sendStateJson);
 #if ROLE == ROLE_SENSOR
   server.on("/api/set",      HTTP_GET, handleSet);
+  server.on("/api/override", HTTP_GET, handleOverride);
   server.on("/api/sched",    HTTP_GET, handleSched);
 #endif
   server.on("/api/wifi",     HTTP_GET, handleWifi);
