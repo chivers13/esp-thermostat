@@ -1,100 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" width="1000" height="620" font-family="'Segoe UI',Roboto,Arial,sans-serif">
-  <rect width="1000" height="620" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780" font-family="'Segoe UI',Roboto,Arial,sans-serif">
+  <rect width="1200" height="780" fill="#ffffff"/>
 
-  <!-- ================= DS18B20 ================= -->
-  <rect x="40" y="60" width="250" height="140" rx="12" fill="#fff6ee" stroke="#e8a25e" stroke-width="1.5"/>
-  <text x="165" y="96" text-anchor="middle" font-size="19" font-weight="700" fill="#1b2733">DS18B20</text>
-  <text x="165" y="118" text-anchor="middle" font-size="12.5" fill="#8a6a4a">в комнате, на кабеле</text>
-  <text x="165" y="146" text-anchor="middle" font-size="12" fill="#8a6a4a">3 провода + резистор 4.7 кОм</text>
-  <circle cx="290" cy="110" r="4.5" fill="#e2462f"/>
-  <circle cx="290" cy="145" r="4.5" fill="#d9a300"/>
-  <circle cx="290" cy="180" r="4.5" fill="#333333"/>
-  <text x="282" y="107" text-anchor="end" font-size="11" fill="#5d6b7a">VDD</text>
-  <text x="282" y="142" text-anchor="end" font-size="11" fill="#5d6b7a">DQ</text>
-  <text x="282" y="177" text-anchor="end" font-size="11" fill="#5d6b7a">GND</text>
+  <!-- ============================ ЛЕВАЯ ПАНЕЛЬ: ДАТЧИК ============================ -->
+  <rect x="20" y="40" width="500" height="460" rx="14" fill="#f8fbfd" stroke="#cfd8e3" stroke-width="1.4"/>
+  <text x="270" y="70" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1b2733">БЛОК ДАТЧИКА</text>
+  <text x="270" y="90" text-anchor="middle" font-size="11.5" fill="#6b7c8f">комната · вся логика и расписание</text>
 
-  <!-- wires to board -->
-  <path d="M290 110 H430" stroke="#e2462f" stroke-width="2.5" fill="none"/>
-  <path d="M290 180 H430" stroke="#333333" stroke-width="2.5" fill="none"/>
-  <path d="M290 145 H372 M388 145 H430" stroke="#d9a300" stroke-width="2.5" fill="none"/>
-  <!-- pull-up resistor -->
-  <path d="M380 110 V118" stroke="#d9a300" stroke-width="2.5"/>
-  <rect x="372" y="118" width="16" height="22" rx="2" fill="#f3d98a" stroke="#b48b18" stroke-width="1.4"/>
-  <path d="M380 140 V145" stroke="#d9a300" stroke-width="2.5"/>
-  <text x="352" y="132" text-anchor="end" font-size="11.5" fill="#8a6a1a">4.7 кОм</text>
+  <!-- плата -->
+  <rect x="60" y="110" width="220" height="270" rx="10" fill="#eef4fb" stroke="#94aec8" stroke-width="1.5"/>
+  <text x="170" y="146" text-anchor="middle" font-size="14" font-weight="700" fill="#1b2733">ESP-01S</text>
+  <text x="170" y="166" text-anchor="middle" font-size="10.5" fill="#5d6b7a">плата реле v1.0</text>
+  <text x="170" y="296" text-anchor="middle" font-size="9.5" fill="#8b98a5">реле не используется —</text>
+  <text x="170" y="310" text-anchor="middle" font-size="9.5" fill="#8b98a5">плата нужна как 3.3 В и разъём</text>
 
-  <!-- ================= ПЛАТА ================= -->
-  <rect x="430" y="40" width="320" height="380" rx="14" fill="#f2f6fb" stroke="#94aec8" stroke-width="1.8"/>
-  <text x="590" y="70" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1b2733">ESP-01S + ESP-01S Relay v1.0</text>
-  <text x="590" y="91" text-anchor="middle" font-size="11.5" fill="#5d6b7a">GPIO0 — реле, GPIO2 — датчик</text>
+  <!-- пины платы справа -->
+  <circle cx="280" cy="160" r="4.5" fill="#e2462f"/>
+  <circle cx="280" cy="200" r="4.5" fill="#d9a300"/>
+  <circle cx="280" cy="240" r="4.5" fill="#333333"/>
+  <text x="272" y="164" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">3V3</text>
+  <text x="272" y="204" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">IO2</text>
+  <text x="272" y="244" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">GND</text>
 
-  <!-- ports left (sensor) -->
-  <circle cx="430" cy="110" r="4.5" fill="#e2462f"/>
-  <circle cx="430" cy="145" r="4.5" fill="#d9a300"/>
-  <circle cx="430" cy="180" r="4.5" fill="#333333"/>
-  <text x="444" y="114" font-size="12.5" font-weight="600" fill="#1b2733">3V3</text>
-  <text x="444" y="149" font-size="12.5" font-weight="600" fill="#1b2733">IO2 (GPIO2)</text>
-  <text x="444" y="184" font-size="12.5" font-weight="600" fill="#1b2733">GND</text>
+  <!-- пины питания снизу -->
+  <circle cx="120" cy="380" r="4.5" fill="#2f6fe2"/>
+  <circle cx="200" cy="380" r="4.5" fill="#333333"/>
+  <text x="120" y="372" text-anchor="middle" font-size="10.5" fill="#1b2733" font-weight="600">+5 В</text>
+  <text x="200" y="372" text-anchor="middle" font-size="10.5" fill="#1b2733" font-weight="600">GND</text>
 
-  <!-- ports left (power) -->
-  <circle cx="430" cy="330" r="4.5" fill="#2f6fe2"/>
-  <circle cx="430" cy="370" r="4.5" fill="#333333"/>
-  <text x="444" y="334" font-size="12.5" font-weight="600" fill="#1b2733">JP1: +5 В</text>
-  <text x="444" y="374" font-size="12.5" font-weight="600" fill="#1b2733">JP1: GND</text>
+  <!-- датчик -->
+  <rect x="340" y="120" width="165" height="150" rx="10" fill="#fff6ee" stroke="#e8a25e" stroke-width="1.5"/>
+  <text x="422" y="152" text-anchor="middle" font-size="14" font-weight="700" fill="#1b2733">DS18B20</text>
+  <text x="422" y="170" text-anchor="middle" font-size="10" fill="#8a6a4a">в комнате, 3 провода</text>
+  <circle cx="340" cy="160" r="4.5" fill="#e2462f"/>
+  <circle cx="340" cy="200" r="4.5" fill="#d9a300"/>
+  <circle cx="340" cy="240" r="4.5" fill="#333333"/>
+  <text x="352" y="164" font-size="10" fill="#8a6a4a">VDD</text>
+  <text x="352" y="204" font-size="10" fill="#8a6a4a">DQ</text>
+  <text x="352" y="244" font-size="10" fill="#8a6a4a">GND</text>
+  <text x="372" y="252" text-anchor="middle" font-size="9" fill="#b08a5e"></text>
 
-  <!-- ports right (relay contacts) -->
-  <circle cx="750" cy="240" r="4.5" fill="#6b7c8f"/>
-  <circle cx="750" cy="274" r="4.5" fill="#6b7c8f"/>
-  <text x="736" y="244" text-anchor="end" font-size="12.5" font-weight="600" fill="#1b2733">JP2: COM</text>
-  <text x="736" y="278" text-anchor="end" font-size="12.5" font-weight="600" fill="#1b2733">JP2: NO</text>
+  <!-- провода к датчику -->
+  <path d="M280 160 H340" stroke="#e2462f" stroke-width="2.5"/>
+  <path d="M280 240 H340" stroke="#333333" stroke-width="2.5"/>
+  <path d="M280 200 H312 M328 200 H340" stroke="#d9a300" stroke-width="2.5"/>
+  <!-- подтяжка 4.7к -->
+  <path d="M320 160 V168" stroke="#d9a300" stroke-width="2.2"/>
+  <rect x="312" y="168" width="16" height="24" rx="2" fill="#f3d98a" stroke="#b48b18" stroke-width="1.3"/>
+  <path d="M320 192 V200" stroke="#d9a300" stroke-width="2.2"/>
+  <text x="308" y="151" text-anchor="middle" font-size="9.5" fill="#8a6a1a">4.7 кОм</text>
 
-  <!-- inner notes -->
-  <g font-size="11.5" fill="#5d6b7a">
-    <text x="452" y="214">GPIO0 → ключ реле: высокий уровень = нагрев</text>
-    <text x="452" y="234">GPIO2 ← DS18B20, шина 1-Wire</text>
+  <!-- питание -->
+  <rect x="60" y="420" width="230" height="66" rx="10" fill="#eef4fd" stroke="#8fb0e0" stroke-width="1.4"/>
+  <text x="175" y="446" text-anchor="middle" font-size="12" font-weight="600" fill="#1b2733">Блок питания 5 В ≥ 1 А</text>
+  <text x="175" y="465" text-anchor="middle" font-size="9.5" fill="#7b8fa8">220–470 мкФ по 3.3 В — по желанию</text>
+  <path d="M120 420 V380" stroke="#2f6fe2" stroke-width="2.5"/>
+  <path d="M200 420 V380" stroke="#333333" stroke-width="2.5"/>
+
+  <!-- ============================ ПРАВАЯ ПАНЕЛЬ: РЕЛЕ ============================ -->
+  <rect x="700" y="40" width="480" height="460" rx="14" fill="#f8fbfd" stroke="#cfd8e3" stroke-width="1.4"/>
+  <text x="940" y="70" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1b2733">БЛОК РЕЛЕ</text>
+  <text x="940" y="90" text-anchor="middle" font-size="11.5" fill="#6b7c8f">у котла · только исполняет команды</text>
+
+  <rect x="740" y="110" width="220" height="270" rx="10" fill="#eef4fb" stroke="#94aec8" stroke-width="1.5"/>
+  <text x="850" y="146" text-anchor="middle" font-size="14" font-weight="700" fill="#1b2733">ESP-01S</text>
+  <text x="850" y="166" text-anchor="middle" font-size="10.5" fill="#5d6b7a">плата реле v1.0</text>
+
+  <!-- пины реле -->
+  <circle cx="960" cy="200" r="4.5" fill="#6b7c8f"/>
+  <circle cx="960" cy="240" r="4.5" fill="#6b7c8f"/>
+  <text x="952" y="204" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">JP2: COM</text>
+  <text x="952" y="244" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">JP2: NO</text>
+
+  <circle cx="800" cy="380" r="4.5" fill="#2f6fe2"/>
+  <circle cx="880" cy="380" r="4.5" fill="#333333"/>
+  <text x="800" y="372" text-anchor="middle" font-size="10.5" fill="#1b2733" font-weight="600">+5 В</text>
+  <text x="880" y="372" text-anchor="middle" font-size="10.5" fill="#1b2733" font-weight="600">GND</text>
+
+  <!-- котёл -->
+  <rect x="1020" y="150" width="150" height="180" rx="10" fill="#f0f3f6" stroke="#8d9bab" stroke-width="1.4"/>
+  <text x="1095" y="185" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1b2733">Газовый</text>
+  <text x="1095" y="202" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1b2733">котёл</text>
+  <text x="1095" y="228" text-anchor="middle" font-size="9.5" fill="#5d6b7a">клеммы</text>
+  <text x="1095" y="242" text-anchor="middle" font-size="9.5" fill="#5d6b7a">комнатного</text>
+  <text x="1095" y="256" text-anchor="middle" font-size="9.5" fill="#5d6b7a">термостата</text>
+  <circle cx="1020" cy="200" r="4.5" fill="#6b7c8f"/>
+  <circle cx="1020" cy="240" r="4.5" fill="#6b7c8f"/>
+  <text x="1032" y="196" font-size="10" font-weight="600" fill="#44525f">TA</text>
+  <text x="1032" y="236" font-size="10" font-weight="600" fill="#44525f">TA</text>
+
+  <path d="M960 200 H1020" stroke="#6b7c8f" stroke-width="2.5"/>
+  <path d="M960 240 H1020" stroke="#6b7c8f" stroke-width="2.5"/>
+
+  <!-- питание реле -->
+  <rect x="740" y="420" width="230" height="66" rx="10" fill="#eef4fd" stroke="#8fb0e0" stroke-width="1.4"/>
+  <text x="855" y="446" text-anchor="middle" font-size="12" font-weight="600" fill="#1b2733">Блок питания 5 В ≥ 1 А</text>
+  <text x="855" y="465" text-anchor="middle" font-size="9.5" fill="#7b8fa8">220–470 мкФ по 3.3 В — по желанию</text>
+  <path d="M800 420 V380" stroke="#2f6fe2" stroke-width="2.5"/>
+  <path d="M880 420 V380" stroke="#333333" stroke-width="2.5"/>
+
+  <!-- ============================ СВЯЗЬ ============================ -->
+  <path d="M530 270 H690" stroke="#5aa9ff" stroke-width="2.2" stroke-dasharray="7 5"/>
+  <path d="M690 270 l-9 -5 v10 z" fill="#5aa9ff"/>
+  <path d="M530 270 l9 -5 v10 z" fill="#5aa9ff"/>
+  <text x="610" y="252" text-anchor="middle" font-size="10.5" fill="#3f7fbf">Wi-Fi 2.4 ГГц</text>
+  <text x="610" y="292" text-anchor="middle" font-size="10.5" fill="#3f7fbf">UDP 4210</text>
+
+  <!-- ============================ ЛЕГЕНДА ============================ -->
+  <g font-size="11" fill="#44525f">
+    <line x1="40" y1="530" x2="70" y2="530" stroke="#e2462f" stroke-width="3"/><text x="78" y="534">3.3 В</text>
+    <line x1="140" y1="530" x2="170" y2="530" stroke="#333333" stroke-width="3"/><text x="178" y="534">GND</text>
+    <line x1="240" y1="530" x2="270" y2="530" stroke="#d9a300" stroke-width="3"/><text x="278" y="534">данные 1-Wire</text>
+    <line x1="400" y1="530" x2="430" y2="530" stroke="#2f6fe2" stroke-width="3"/><text x="438" y="534">5 В</text>
+    <line x1="500" y1="530" x2="530" y2="530" stroke="#6b7c8f" stroke-width="3"/><text x="538" y="534">сухой контакт к котлу</text>
   </g>
-  <text x="590" y="404" text-anchor="middle" font-size="10.5" fill="#8b98a5">ESP-01S вставляется в разъём 2×4 антенной наружу</text>
 
-  <!-- ================= БП ================= -->
-  <rect x="40" y="296" width="250" height="110" rx="12" fill="#eef4fd" stroke="#8fb0e0" stroke-width="1.5"/>
-  <text x="165" y="330" text-anchor="middle" font-size="15" font-weight="700" fill="#1b2733">Блок питания</text>
-  <text x="165" y="352" text-anchor="middle" font-size="12.5" fill="#4b6a94">5 В, ≥ 1 А (зарядка телефона)</text>
-  <text x="165" y="374" text-anchor="middle" font-size="11.5" fill="#7b8fa8">+ 220–470 мкФ на 3.3 В — по желанию</text>
-  <path d="M290 330 H430" stroke="#2f6fe2" stroke-width="2.5"/>
-  <path d="M290 370 H430" stroke="#333333" stroke-width="2.5"/>
-  <text x="318" y="322" font-size="11" fill="#2f6fe2">+5 В</text>
-  <text x="318" y="392" font-size="11" fill="#556">GND</text>
-
-  <!-- ================= КОТЁЛ ================= -->
-  <rect x="800" y="212" width="170" height="180" rx="12" fill="#f0f3f6" stroke="#8d9bab" stroke-width="1.5"/>
-  <text x="885" y="248" text-anchor="middle" font-size="14.5" font-weight="700" fill="#1b2733">Газовый</text>
-  <text x="885" y="268" text-anchor="middle" font-size="14.5" font-weight="700" fill="#1b2733">котёл</text>
-  <text x="885" y="292" text-anchor="middle" font-size="11" fill="#5d6b7a">клеммы</text>
-  <text x="885" y="308" text-anchor="middle" font-size="11" fill="#5d6b7a">комнатного</text>
-  <text x="885" y="324" text-anchor="middle" font-size="11" fill="#5d6b7a">термостата</text>
-  <circle cx="800" cy="290" r="4.5" fill="#6b7c8f"/>
-  <circle cx="800" cy="330" r="4.5" fill="#6b7c8f"/>
-  <text x="812" y="286" font-size="11" font-weight="600" fill="#44525f">TA</text>
-  <text x="812" y="352" font-size="11" font-weight="600" fill="#44525f">TA</text>
-
-  <path d="M750 240 H775 V290 H800" stroke="#6b7c8f" stroke-width="2.5" fill="none"/>
-  <path d="M750 274 H787 V330 H800" stroke="#6b7c8f" stroke-width="2.5" fill="none"/>
-
-  <!-- ================= ЛЕГЕНДА ================= -->
-  <line x1="40" y1="436" x2="960" y2="436" stroke="#e3e9ef" stroke-width="1"/>
-  <g font-size="12" fill="#44525f">
-    <line x1="44" y1="462" x2="76" y2="462" stroke="#e2462f" stroke-width="3"/><text x="84" y="466">3.3 В</text>
-    <line x1="144" y1="462" x2="176" y2="462" stroke="#333333" stroke-width="3"/><text x="184" y="466">GND</text>
-    <line x1="250" y1="462" x2="282" y2="462" stroke="#d9a300" stroke-width="3"/><text x="290" y="466">данные 1-Wire</text>
-    <line x1="404" y1="462" x2="436" y2="462" stroke="#2f6fe2" stroke-width="3"/><text x="444" y="466">5 В</text>
-    <line x1="494" y1="462" x2="526" y2="462" stroke="#6b7c8f" stroke-width="3"/><text x="534" y="466">сухой контакт к котлу</text>
+  <!-- ============================ ПРИМЕЧАНИЯ ============================ -->
+  <rect x="20" y="552" width="1160" height="200" rx="12" fill="#fff8ec" stroke="#eec98c" stroke-width="1.3"/>
+  <text x="42" y="580" font-size="12.5" font-weight="700" fill="#8a5a12">Перед подключением котла:</text>
+  <g font-size="11.5" fill="#6b4d1d">
+    <text x="42" y="604">1. Прозвоните JP2: при выключенном реле COM–NO разомкнуты, COM–NC замкнуты. Рабочий контакт — тот, что замыкается при нагреве.</text>
+    <text x="42" y="626">2. Убедитесь мультиметром, что на клеммах термостата котла нет 230 В (обычно там 0 В или ~24 В).</text>
+    <text x="42" y="648">3. Снимите заводскую перемычку с клемм, если она стоит, иначе котёл будет греться всегда.</text>
   </g>
-
-  <rect x="40" y="492" width="920" height="104" rx="12" fill="#fff8ec" stroke="#eec98c" stroke-width="1.3"/>
-  <text x="60" y="518" font-size="12.5" font-weight="700" fill="#8a5a12">Перед подключением котла:</text>
-  <g font-size="12" fill="#6b4d1d">
-    <text x="60" y="540">1. Прозвоните JP2: при выключенном реле COM-NO должны быть разомкнуты, COM-NC — замкнуты.</text>
-    <text x="60" y="560">2. Убедитесь, что на клеммах термостата котла нет 230 В (обычно там 0 В или ~24 В).</text>
-    <text x="60" y="580">3. Снимите заводскую перемычку с клемм, если она там стоит, иначе котёл будет греться всегда.</text>
+  <text x="42" y="680" font-size="12.5" font-weight="700" fill="#8a5a12">Связь блоков:</text>
+  <g font-size="11.5" fill="#6b4d1d">
+    <text x="42" y="702">Оба блока в одной сети 2.4 ГГц. Блок датчика шлёт команду раз в секунду, пока реле не подтвердит; без команд 5 минут реле выключается.</text>
+    <text x="42" y="724">IP-адреса знать не нужно — обмен широковещательный. Токен в config.h одинаковый на обеих платах.</text>
   </g>
 </svg>
