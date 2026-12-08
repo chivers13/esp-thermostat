@@ -69,7 +69,7 @@
   <circle cx="960" cy="200" r="4.5" fill="#6b7c8f"/>
   <circle cx="960" cy="240" r="4.5" fill="#6b7c8f"/>
   <text x="952" y="204" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">JP2: COM</text>
-  <text x="952" y="244" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">JP2: NO</text>
+  <text x="952" y="244" text-anchor="end" font-size="10.5" fill="#1b2733" font-weight="600">JP2: NC</text>
 
   <circle cx="800" cy="380" r="4.5" fill="#2f6fe2"/>
   <circle cx="880" cy="380" r="4.5" fill="#333333"/>
@@ -118,7 +118,7 @@
   <rect x="20" y="552" width="1160" height="200" rx="12" fill="#fff8ec" stroke="#eec98c" stroke-width="1.3"/>
   <text x="42" y="580" font-size="12.5" font-weight="700" fill="#8a5a12">Перед подключением котла:</text>
   <g font-size="11.5" fill="#6b4d1d">
-    <text x="42" y="604">1. Прозвоните JP2: при выключенном реле COM–NO разомкнуты, COM–NC замкнуты. Рабочий контакт — тот, что замыкается при нагреве.</text>
+    <text x="42" y="604">1. Прозвоните JP2: при нагреве COM замыкается с винтом NC, при снятом питании он разомкнут. Маркировка не совпадает со схемой производителя — верь прозвонке.</text>
     <text x="42" y="626">2. Убедитесь мультиметром, что на клеммах термостата котла нет 230 В (обычно там 0 В или ~24 В).</text>
     <text x="42" y="648">3. Снимите заводскую перемычку с клемм, если она стоит, иначе котёл будет греться всегда.</text>
   </g>
