@@ -131,6 +131,7 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
       <label>Мин. пауза, мин<input id="minoff" type="number" step="1" min="0" max="60"></label>
       <label>Коррекция, °C<input id="offset" type="number" step="0.1" min="-10" max="10"></label>
     </div>
+    <div class="clk" id="unsaved" style="color:#ffb27a;min-height:14px;margin:0 0 6px"></div>
     <button class="save" id="save">Сохранить настройки</button>
     <div class="ok" id="ok1">Сохранено</div>
   </details>
@@ -173,6 +174,8 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
 <script>
 var $=function(i){return document.getElementById(i)};
 var st=null, lock=0, timer=0;
+var dirtyFields={};                      // какие поля настроек правит пользователь
+var schedDirty=false, schTimer=0;
 
 function setPill(){
   if(!st) return;
@@ -239,15 +242,25 @@ function render(){
   $('fl1').textContent = st.ssid + (st.rssi? ' · '+st.rssi+' dBm':'') + ' · '+st.ip;
   $('fl2').textContent = 'работает '+fmtUp(st.up)+' · v'+st.ver;
 
-  if(document.activeElement!==$('hyst')){
-    $('hyst').value = st.hyst.toFixed(1);
-    $('minon').value = Math.round(st.minon/60);
-    $('minoff').value = Math.round(st.minoff/60);
-    $('offset').value = st.offset.toFixed(1);
-  }
+  // поля настроек: не перетираем то, что пользователь сейчас правит
+  [['hyst',   st.hyst.toFixed(1),      'hyst'],
+   ['minon',  Math.round(st.minon/60),  'minon'],
+   ['minoff', Math.round(st.minoff/60), 'minoff'],
+   ['offset', st.offset.toFixed(1),     'offset']
+  ].forEach(function(row){
+    var el=$(row[0]);
+    if(el && !dirtyFields[row[2]] && document.activeElement!==el) el.value = row[1];
+  });
 }
 
 function fd(s){ var m=Math.floor(s/60), r=s%60; return m+':'+(r<10?'0':'')+r; }
+
+function anyDirty(){ for(var k in dirtyFields) if(dirtyFields[k]) return true; return false; }
+function updateUnsaved(){
+  var el=$('unsaved'); if(!el) return;
+  el.textContent = anyDirty() ? 'есть несохранённые изменения' : '';
+}
+function clearDirty(){ dirtyFields={}; updateUnsaved(); }
 
 function poll(){
   fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()})
@@ -283,9 +296,19 @@ $('save').onclick=function(){
     +'&minon='+Math.round(parseFloat($('minon').value)*60)
     +'&minoff='+Math.round(parseFloat($('minoff').value)*60)
     +'&offset='+parseFloat($('offset').value);
-  send(q).then(function(){ $('ok1').className='ok show';
-    setTimeout(function(){ $('ok1').className='ok'; },1500); });
+  send(q).then(function(){
+    clearDirty();
+    render();                       // показать то, что реально принял сервер (с зажимом в границы)
+    $('ok1').className='ok show';
+    setTimeout(function(){ $('ok1').className='ok'; },1500);
+  });
 };
+
+// любая правка в поле настроек помечает его — опрос его больше не трогает
+['hyst','minon','minoff','offset'].forEach(function(id){
+  var el=$(id); if(!el) return;
+  el.addEventListener('input', function(){ dirtyFields[id]=1; updateUnsaved(); });
+});
 
 $('scan').onclick=function(){
   $('scan').textContent='Сканирую…';
@@ -364,9 +387,21 @@ function dayList(d){
   return e.map(function(x){ return x[0]+':'+Number(x[1]).toFixed(1); }).join(',');
 }
 
-function saveDay(){
+function saveDay(rerender){
+  schedDirty = false;
   fetch('/api/sched?day='+curDay+'&list='+encodeURIComponent(dayList(curDay)))
-    .then(function(r){return r.json()}).then(function(j){ sched=j; renderSched(); flashOk(); poll(); });
+    .then(function(r){return r.json()})
+    .then(function(j){
+      if(rerender){ sched=j; renderSched(); flashOk(); }
+      poll();
+    });
+}
+
+// автосохранение с паузой: печатаешь — не дёргаем сервер на каждый символ
+function scheduleSaveDay(){
+  schedDirty = true;
+  clearTimeout(schTimer);
+  schTimer = setTimeout(function(){ saveDay(false); }, 900);
 }
 
 function renderSched(){
@@ -394,9 +429,9 @@ function renderSched(){
     var v=document.createElement('input'); v.type='number'; v.step='0.5'; v.min='5'; v.max='30';
     v.value=Number(ev[1]).toFixed(1);
     var x=document.createElement('button'); x.className='del'; x.textContent='×';
-    t.onchange=(function(k){ return function(){ sched.days[curDay].e[k][0]=toMin(this.value); saveDay(); }; })(i);
-    v.onchange=(function(k){ return function(){ sched.days[curDay].e[k][1]=parseFloat(this.value); saveDay(); }; })(i);
-    x.onclick=(function(k){ return function(){ sched.days[curDay].e.splice(k,1); saveDay(); }; })(i);
+    t.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][0]=toMin(this.value); scheduleSaveDay(); }; })(i);
+    v.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][1]=parseFloat(this.value); scheduleSaveDay(); }; })(i);
+    x.onclick=(function(k){ return function(){ sched.days[curDay].e.splice(k,1); saveDay(true); }; })(i);
     row.appendChild(t); row.appendChild(v); row.appendChild(x);
     rows.appendChild(row);
   });
@@ -412,7 +447,7 @@ $('addRow').onclick=function(){
   if(e.length>=6){ alert('Максимум 6 событий в день'); return; }
   var last=e.length? e[e.length-1][0] : -60;
   e.push([Math.min(1439,Math.max(0,last+60)),21.0]);
-  saveDay();
+  saveDay(true);
 };
 
 $('copyDay').onclick=function(){
@@ -427,7 +462,7 @@ $('copyDay').onclick=function(){
   chain.then(function(){ loadSched(); flashOk(); poll(); });
 };
 
-$('sched').addEventListener('toggle', function(){ if(this.open) loadSched(); });
+$('sched').addEventListener('toggle', function(){ if(this.open && !schedDirty) loadSched(); });
 
 setTimeout(loadSched, 1200);
 poll(); timer=setInterval(poll,3000);
