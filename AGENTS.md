@@ -16,7 +16,7 @@
 | `firmware/thermostat2/config.h` | роль, пины, токен, Wi-Fi по умолчанию, часовой пояс |
 | `firmware/thermostat2/webui.h` | две HTML-страницы (датчик и реле) в PROGMEM |
 | `firmware/termostat/` | старая одноплатная версия (v1), только для отката |
-| `firmware/bin/` | готовые бинарники: `sensor-2.2.bin`, `relay-2.0.bin`, `termostat-1.0.bin` |
+| `firmware/bin/` | готовые бинарники: `sensor-2.2.bin` (текущий), `sensor-2.1.bin` (резерв датчика), `relay-2.0.bin`, `termostat-1.0.bin` |
 | `docs/wiring.md` | пайка, распиновка ESP-01S, как найти площадки прозвонкой |
 | `docs/boiler.md` | подключение к котлу, проверка клемм, настройки котла |
 | `docs/flashing.md` | первая прошивка (CH340), OTA |

@@ -274,7 +274,8 @@ firmware/thermostat2/     v2 — два блока, один скетч, две 
     webui.h               две страницы
 firmware/bin/
     termostat-1.0.bin     v1 (одна плата)
-    sensor-2.2.bin        v2, блок датчика (комната)
+    sensor-2.2.bin        v2, блок датчика (комната), текущий
+    sensor-2.1.bin        v2, блок датчика, резерв (коррекция ±3 °C)
     relay-2.0.bin         v2, блок реле (котёл)
 docs/
     wiring.md        пайка и проверка
