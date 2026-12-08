@@ -799,9 +799,17 @@ void handleNotFound() {
 
 // ------------------------------------------------------------------- setup
 void setup() {
-  // реле должно быть обесточено всегда: и в роли исполнителя, и в роли датчика
+#if ROLE == ROLE_SENSOR
+  // плата реле в блоке датчика есть, но не используется:
+  // держим катушку обесточенной. «Нагрев» (RELAY_ON_LEVEL) = обесточено,
+  // поэтому оставляем именно этот уровень и больше пин не трогаем.
+  pinMode(PIN_RELAY, OUTPUT);
+  digitalWrite(PIN_RELAY, RELAY_ON_LEVEL);
+#else
+  // без команды реле должно быть в состоянии «не греть»
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_RELAY, !RELAY_ON_LEVEL);
+#endif
 
   Serial.begin(115200);
   Serial.println();

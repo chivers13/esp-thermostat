@@ -11,7 +11,7 @@
   <text x="170" y="146" text-anchor="middle" font-size="14" font-weight="700" fill="#1b2733">ESP-01S</text>
   <text x="170" y="166" text-anchor="middle" font-size="10.5" fill="#5d6b7a">плата реле v1.0</text>
   <text x="170" y="296" text-anchor="middle" font-size="9.5" fill="#8b98a5">реле не используется —</text>
-  <text x="170" y="310" text-anchor="middle" font-size="9.5" fill="#8b98a5">плата нужна как 3.3 В и разъём</text>
+  <text x="170" y="310" text-anchor="middle" font-size="9.5" fill="#8b98a5">обесточено прошивкой</text>
 
   <!-- пины платы справа -->
   <circle cx="280" cy="160" r="4.5" fill="#e2462f"/>

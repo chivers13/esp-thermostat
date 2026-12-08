@@ -213,7 +213,7 @@ arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-option
 
 ```powershell
 python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tools\espota.py" `
-  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.3.bin
+  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.4.bin
 ```
 
 Успех — строка `Result: OK` (у `espota.py` — `100%` без ошибок), после чего
