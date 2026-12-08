@@ -186,15 +186,17 @@ void scheduleSave();          // определена ниже
 // ближайшее событие расписания в epoch; 0 — событий нет
 static uint32_t nextEventEpoch(int wd, int h, int m) {
   uint32_t nowE = (uint32_t)time(nullptr);
+  uint32_t minStart = nowE - (nowE % 60);   // начало текущей минуты
   int nowMin = h * 60 + m;
   SchedDay &d = cfg.sched[wd];
   for (int i = 0; i < d.n; i++)
-    if (d.minute[i] > nowMin) return nowE + (uint32_t)(d.minute[i] - nowMin) * 60UL;
+    if (d.minute[i] > nowMin)
+      return minStart + (uint32_t)(d.minute[i] - nowMin) * 60UL;
   for (int k = 1; k <= 7; k++) {
     int day = (wd + k) % 7;
     if (cfg.sched[day].n > 0) {
       int mins = k * 1440 - nowMin + cfg.sched[day].minute[0];
-      return nowE + (uint32_t)mins * 60UL;
+      return minStart + (uint32_t)mins * 60UL;
     }
   }
   return 0;
@@ -595,8 +597,11 @@ void sendStateJson() {
   j += F(",\"ovrt\":");    j += String(cfg.ovrTargetHalf / 2.0f, 1);
   j += F(",\"ovruntil\":"); j += String(cfg.ovrUntil);
   j += F(",\"ovrleft\":");
-  j += String((cfg.ovrActive && cfg.ovrUntil && (uint32_t)time(nullptr) < cfg.ovrUntil)
-              ? (long)(cfg.ovrUntil - (uint32_t)time(nullptr)) : 0L);
+  {
+    uint32_t nowE = (uint32_t)time(nullptr);
+    bool ok = timeSynced() && cfg.ovrActive && cfg.ovrUntil && nowE < cfg.ovrUntil;
+    j += String(ok ? (long)(cfg.ovrUntil - nowE) : 0L);
+  }
   j += F(",\"src\":\"");
   j += effFromOvr ? F("ovr") : (effFromSched ? F("sched") : F("manual"));
   j += '"';
@@ -696,9 +701,7 @@ void handleSet() {
       scheduleSave();
     }
   }
-  recomputeTarget();          // расписание могло измениться
-  controlTick(millis());
-  commTick(millis());
+  recomputeTarget();          // расписание могло измениться; тики сделает loop()
   sendStateJson();
 }
 
@@ -713,8 +716,6 @@ void handleOverride() {
     cfg.ovrUntil  = 0;
     scheduleSave();
     recomputeTarget();
-    controlTick(millis());
-    commTick(millis());
     sendStateJson();
     return;
   }
@@ -731,23 +732,32 @@ void handleOverride() {
     return;
   }
 
+  uint32_t nowE = (uint32_t)time(nullptr);
   String mode = server.hasArg("mode") ? server.arg("mode") : String("keep");
   uint32_t until = 0;
 
   if (mode == "keep") {
-    if (cfg.ovrActive) until = cfg.ovrUntil;   // продлеваем текущий срок
-    else mode = "event";                       // оверрайда нет — как «до события»
-  }
-  if (mode == "minutes") {
+    // продлеваем текущий срок; просроченный/битый оверрайд не продлеваем
+    if (cfg.ovrActive && (cfg.ovrUntil == 0 || cfg.ovrUntil > nowE)) {
+      until = cfg.ovrUntil;
+    } else {
+      mode  = "event";
+      until = nextEventEpoch(wd, hh, mm);
+      if (!until) until = nowE + 3600UL;   // событий нет — час
+    }
+  } else if (mode == "minutes") {
     long mins = server.arg("min").toInt();
     if (mins < 5) mins = 5;
     if (mins > 1440) mins = 1440;
-    until = (uint32_t)time(nullptr) + (uint32_t)mins * 60UL;
+    until = nowE + (uint32_t)mins * 60UL;
   } else if (mode == "indef") {
-    until = 0;                                 // до смены режима
+    until = 0;                             // до смены режима
   } else if (mode == "event") {
     until = nextEventEpoch(wd, hh, mm);
-    if (!until) until = (uint32_t)time(nullptr) + 3600UL;   // событий нет — час
+    if (!until) until = nowE + 3600UL;     // событий нет — час
+  } else {
+    server.send(200, "application/json", "{\"ok\":0,\"err\":\"bad mode\"}");
+    return;
   }
 
   cfg.ovrActive     = 1;
@@ -756,8 +766,6 @@ void handleOverride() {
   scheduleSave();
 
   recomputeTarget();
-  controlTick(millis());
-  commTick(millis());
   sendStateJson();
 }
 

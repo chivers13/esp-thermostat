@@ -8,8 +8,8 @@
 #  Железо: ESP-01S + плата ESP-01S Relay v1.0 + DS18B20.
 #  Реле на этой плате не используется, но пин трогать обязательно: на плате
 #  стоит подтяжка затвора 10 кОм вниз, и «ничего не делать» = LOW = катушка
-#  под током. По логике платы HIGH = катушка обесточена, поэтому на старте
-#  принудительно выставляем HIGH.
+#  под током. HIGH = катушка обесточена, поэтому у switch restore_mode:
+#  ALWAYS_ON — после инициализации пин гарантированно HIGH.
 #
 #  Сборка: esphome run sensor-node.yaml
 #  Первый раз — по проводу (CH340, GPIO0 на GND при включении), дальше OTA.
@@ -23,10 +23,6 @@ esphome:
   name: ${device_name}
   friendly_name: ${friendly_name}
   comment: "ESP-01S + DS18B20, реле на плате не используется"
-  on_boot:
-    priority: 800            # раньше Wi-Fi: пин должен быть в безопасности сразу
-    then:
-      - output.turn_on: relay_coil   # HIGH = катушка обесточена
 
 esp8266:
   board: esp01_1m
@@ -58,11 +54,15 @@ one_wire:
   - platform: gpio
     pin: GPIO2
 
-# GPIO0 — катушка неиспользуемого реле; HIGH = обесточена
-output:
+# GPIO0 — катушка неиспользуемого реле; HIGH = обесточена.
+# restore_mode ALWAYS_ON держит пин в HIGH после инициализации (не полагаемся
+# на порядок on_boot и output).
+switch:
   - platform: gpio
-    pin: GPIO0
     id: relay_coil
+    internal: true
+    pin: GPIO0
+    restore_mode: ALWAYS_ON
 
 sensor:
   - platform: dallas_temp

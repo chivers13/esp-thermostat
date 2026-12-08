@@ -199,7 +199,7 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
 var $=function(i){return document.getElementById(i)};
 var st=null, lock=0, timer=0;
 var dirtyFields={};                      // какие поля настроек правит пользователь
-var schedDirty=false, schTimer=0;
+var schedDirty=false;
 var ovrMode='event';                     // длительность оверрайда, выбранная на странице
 
 function setPill(){
@@ -232,7 +232,9 @@ function render(){
     $('tset').textContent = tgt.toFixed(1);
     $('slider').value = tgt;
   }
-  $('tlabel').textContent = st.ovr ? 'оверрайд' : ((st.sched && st.tsync) ? 'по расписанию' : 'цель');
+  $('tlabel').textContent = st.ovr
+    ? (st.tsync ? 'оверрайд' : 'оверрайд (нет времени)')
+    : ((st.sched && st.tsync) ? 'по расписанию' : 'цель');
 
   // выбор длительности нужен только когда расписание работает
   $('ovrsel').className = 'ovrsel' + ((st.sched && st.tsync) ? ' show' : '');
@@ -242,13 +244,17 @@ function render(){
 
   if (st.ovr) {
     var otxt = 'оверрайд ' + Number(st.ovrt).toFixed(1) + ' °C';
-    if (st.ovruntil) {
-      var od = new Date(st.ovruntil * 1000);
-      otxt += ' · до ' + ('0' + od.getHours()).slice(-2) + ':' + ('0' + od.getMinutes()).slice(-2);
+    if (!st.tsync) {
+      otxt += ' · приостановлен: нет времени';
     } else {
-      otxt += ' · бессрочно';
+      if (st.ovruntil) {
+        var od = new Date(st.ovruntil * 1000);
+        otxt += ' · до ' + ('0' + od.getHours()).slice(-2) + ':' + ('0' + od.getMinutes()).slice(-2);
+      } else {
+        otxt += ' · бессрочно';
+      }
+      if (st.sched) otxt += ' · по расписанию ' + Number(st.schedt).toFixed(1);
     }
-    if (st.sched) otxt += ' · по расписанию ' + Number(st.schedt).toFixed(1);
     $('ovrtxt').textContent = otxt;
     $('ovrbar').className = 'ovrbar show';
   } else {
@@ -445,15 +451,29 @@ $('forget').onclick=function(){
 
 // ---------------- расписание ----------------
 var sched=null, curDay=0;
+var dirtyDays={}, dayRev={}, dayTimer={};
 
 function hm(m){ return ('0'+Math.floor(m/60)).slice(-2)+':'+('0'+(m%60)).slice(-2); }
 function toMin(s){ var p=(s||'0:0').split(':'); return (parseInt(p[0],10)||0)*60+(parseInt(p[1],10)||0); }
 function flashOk(){ var o=$('ok4'); o.className='ok show'; setTimeout(function(){ o.className='ok'; },1200); }
 
-function loadSched(){
-  fetch('/api/sched',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+function dirtyAny(){ for(var k in dirtyDays) return true; return false; }
+
+function markDirty(day){
+  dayRev[day]=(dayRev[day]||0)+1;
+  dirtyDays[day]=1;
+  schedDirty=true;
+}
+
+function clearDirtyDay(day){
+  delete dirtyDays[day];
+  schedDirty=dirtyAny();
+}
+
+function loadSched(keepDay){
+  return fetch('/api/sched',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
     sched=j;
-    if(st && st.wd>=0) curDay=st.wd;
+    if(!keepDay && st && st.wd>=0) curDay=st.wd;
     renderSched();
   }).catch(function(){});
 }
@@ -463,21 +483,49 @@ function dayList(d){
   return e.map(function(x){ return x[0]+':'+Number(x[1]).toFixed(1); }).join(',');
 }
 
-function saveDay(rerender){
-  schedDirty = false;
-  fetch('/api/sched?day='+curDay+'&list='+encodeURIComponent(dayList(curDay)))
+function pushDay(day){
+  var rev=dayRev[day]||0;
+  return fetch('/api/sched?day='+day+'&list='+encodeURIComponent(dayList(day)))
     .then(function(r){return r.json()})
     .then(function(j){
-      if(rerender){ sched=j; renderSched(); flashOk(); }
-      poll();
+      if((dayRev[day]||0)===rev) clearDirtyDay(day);
+      return j;
     });
 }
 
+function saveDay(rerender, day){
+  day=(day===undefined)?curDay:day;
+  if(dayTimer[day]){ clearTimeout(dayTimer[day]); dayTimer[day]=0; }
+  markDirty(day);
+  return pushDay(day).then(function(j){
+    if(rerender && sched){
+      if(j && j.days) sched.days[day]=j.days[day];
+      renderSched(); flashOk();
+    }
+    poll();
+  }).catch(function(){});
+}
+
+function flushDay(day){
+  if(dayTimer[day]){ clearTimeout(dayTimer[day]); dayTimer[day]=0; }
+  return pushDay(day).catch(function(){});
+}
+
+function flushSched(){
+  var days=Object.keys(dirtyDays);
+  if(!days.length) return Promise.resolve();
+  var chain=Promise.resolve();
+  days.forEach(function(d){
+    chain=chain.then(function(){ return flushDay(d); });
+  });
+  return chain;
+}
+
 // автосохранение с паузой: печатаешь — не дёргаем сервер на каждый символ
-function scheduleSaveDay(){
-  schedDirty = true;
-  clearTimeout(schTimer);
-  schTimer = setTimeout(function(){ saveDay(false); }, 900);
+function scheduleSaveDay(day){
+  markDirty(day);
+  if(dayTimer[day]) clearTimeout(dayTimer[day]);
+  dayTimer[day]=setTimeout(function(){ flushDay(day); }, 900);
 }
 
 function renderSched(){
@@ -505,17 +553,31 @@ function renderSched(){
     var v=document.createElement('input'); v.type='number'; v.step='0.5'; v.min='5'; v.max='30';
     v.value=Number(ev[1]).toFixed(1);
     var x=document.createElement('button'); x.className='del'; x.textContent='×';
-    t.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][0]=toMin(this.value); scheduleSaveDay(); }; })(i);
-    v.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][1]=parseFloat(this.value); scheduleSaveDay(); }; })(i);
-    x.onclick=(function(k){ return function(){ sched.days[curDay].e.splice(k,1); saveDay(true); }; })(i);
+    t.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][0]=toMin(this.value); scheduleSaveDay(curDay); }; })(i);
+    v.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][1]=parseFloat(this.value); scheduleSaveDay(curDay); }; })(i);
+    x.onclick=(function(k){ return function(){ sched.days[curDay].e.splice(k,1); saveDay(true, curDay); }; })(i);
     row.appendChild(t); row.appendChild(v); row.appendChild(x);
     rows.appendChild(row);
   });
 }
 
 $('schOn').onchange=function(){
-  fetch('/api/sched?enabled='+(this.checked?1:0)).then(function(r){return r.json()})
-    .then(function(j){ sched=j; renderSched(); poll(); });
+  var enabled=this.checked?1:0;
+  var box=this;
+  // сначала сохраняем всё, что уже поправили в расписании
+  flushSched().then(function(){
+    return fetch('/api/sched?enabled='+enabled).then(function(r){return r.json()});
+  }).then(function(j){
+    if(!dirtyAny()){
+      sched=j;
+      if(st && st.wd>=0) curDay=st.wd;
+      renderSched();
+    } else {
+      sched.enabled=j.enabled;   // несохранённые дни не перетираем
+      renderSched();
+    }
+    poll();
+  }).catch(function(){ box.checked=!enabled; poll(); });
 };
 
 $('addRow').onclick=function(){
@@ -523,19 +585,26 @@ $('addRow').onclick=function(){
   if(e.length>=6){ alert('Максимум 6 событий в день'); return; }
   var last=e.length? e[e.length-1][0] : -60;
   e.push([Math.min(1439,Math.max(0,last+60)),21.0]);
-  saveDay(true);
+  saveDay(true, curDay);
 };
 
 $('copyDay').onclick=function(){
   if(!confirm('Скопировать этот день на всю неделю?')) return;
-  var list=encodeURIComponent(dayList(curDay));
-  var chain=Promise.resolve();
-  for(var d=0; d<7; d++){
-    chain=chain.then((function(dd){ return function(){
-      return fetch('/api/sched?day='+dd+'&list='+list).then(function(r){return r.json()});
-    };})(d));
-  }
-  chain.then(function(){ loadSched(); flashOk(); poll(); });
+  var src=curDay;
+  // сохраняем накопленные правки, чтобы копирование не перетёрло их ответом
+  flushSched().then(function(){
+    var list=encodeURIComponent(dayList(src));
+    var chain=Promise.resolve();
+    for(var d=0; d<7; d++){
+      chain=chain.then((function(dd){ return function(){
+        return fetch('/api/sched?day='+dd+'&list='+list).then(function(r){return r.json()});
+      };})(d));
+    }
+    return chain;
+  }).then(function(){
+    dirtyDays={}; schedDirty=false;   // все дни только что перезаписаны
+    return loadSched(true);
+  }).then(function(){ flashOk(); poll(); }).catch(function(){ poll(); });
 };
 
 $('sched').addEventListener('toggle', function(){ if(this.open && !schedDirty) loadSched(); });
