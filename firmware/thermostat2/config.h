@@ -26,7 +26,7 @@
   #define FW_VERSION      "2.0"           // версия блока реле
   #define DEVICE_HOSTNAME "rele"          // http://rele.local
 #else
-  #define FW_VERSION      "2.4"           // версия блока датчика
+  #define FW_VERSION      "2.4.1"         // версия блока датчика
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 

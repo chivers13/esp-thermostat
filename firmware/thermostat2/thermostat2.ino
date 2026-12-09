@@ -115,6 +115,27 @@ bool     savePending   = false;
 uint32_t lastWifiTry   = 0;
 uint32_t wifiTrialAt   = 0;
 
+#if ROLE == ROLE_SENSOR
+// ---------------------------------------------------------- здоровье сети
+// На ESP8266 смена режима Wi-Fi (STA ↔ AP_STA) может закрыть сокеты: приём
+// молча умирает, а отправка продолжает работать (beginPacket создаёт сокет
+// заново и привязывается к случайному порту). Поэтому после каждого
+// переключения режима сокеты перепривязываются, а «ослепший» приём лечится
+// перепривязкой по таймеру.
+bool     udpReady    = false;   // удалось ли привязать UDP 4210
+bool     everRx      = false;   // был ли хоть один входящий пакет с загрузки
+uint32_t lastRxMs    = 0;       // когда последний раз что-то приняли
+uint32_t netRetryAt  = 0;       // следующая попытка привязки
+uint8_t  netRebinds  = 0;       // сколько раз перепривязывали подряд
+
+static void bindSockets() {
+  udp.stop();
+  udpReady = udp.begin(UDP_PORT);
+  server.begin();               // повторный begin пересоздаёт слушающий сокет
+  Serial.printf("[net] сокеты: udp=%d, heap=%u\n", udpReady ? 1 : 0, ESP.getFreeHeap());
+}
+#endif
+
 bool     relayOn       = false;   // текущее состояние реле (для обеих ролей)
 
 #if ROLE == ROLE_SENSOR
@@ -349,12 +370,22 @@ void startAP() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(apNameBuf, AP_PASSWORD);
   Serial.printf("[wifi] точка доступа %s / %s\n", apNameBuf, AP_PASSWORD);
+#if ROLE == ROLE_SENSOR
+  bindSockets();          // смена режима могла закрыть сокеты — привязываем заново
+#endif
 }
 
 void stopAP() {
   if (!apStarted) return;
+#if ROLE == ROLE_SENSOR
+  // Режим Wi-Fi не переключаем: wifi_set_opmode рвёт сокеты (HTTP, OTA, UDP).
+  // Достаточно погасить точку доступа, оставшись в AP_STA.
+  WiFi.softAPdisconnect(false);
+  bindSockets();
+#else
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
+#endif
   apStarted = false;
   apUntil   = 0;
   Serial.println(F("[wifi] точка доступа выключена"));
@@ -390,6 +421,9 @@ void netTick(uint32_t now) {
       if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.setPassword(OTA_PASSWORD);
       ArduinoOTA.begin();
       otaEnabled = true;
+#if ROLE == ROLE_SENSOR
+      bindSockets();          // сеть поднялась — привязываем сокеты к рабочему интерфейсу
+#endif
     }
     return;
   }
@@ -478,6 +512,10 @@ static void udpTick(uint32_t now) {
     if (n > 0) {
       buf[n] = 0;
 #if ROLE == ROLE_SENSOR
+      lastRxMs = now;
+      everRx   = true;
+#endif
+#if ROLE == ROLE_SENSOR
       handleAck(buf, now);
 #else
       handleCommand(buf, udp.remoteIP(), udp.remotePort(), now);
@@ -486,6 +524,39 @@ static void udpTick(uint32_t now) {
     size = udp.parsePacket();
   }
 }
+
+#if ROLE == ROLE_SENSOR
+// Приём умер, а отправка живёт? Значит сокеты потеряли привязку — перевязываем.
+// Если и это не помогло и раньше приём был — перезагружаемся.
+static void netHealthTick(uint32_t now) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  if (!udpReady) {                       // привязка не удалась при старте — пробуем снова
+    if (!netRetryAt || timeAfter(now, netRetryAt)) {
+      netRetryAt = now + 5000UL;
+      bindSockets();
+    }
+    return;
+  }
+
+  uint32_t base  = lastRxMs ? lastRxMs : bootMs;
+  uint32_t quiet = now - base;
+  if (quiet < 300000UL) { netRebinds = 0; return; }   // приём есть — всё хорошо
+
+  if (netRebinds < 2) {
+    netRebinds++;
+    Serial.printf("[net] нет приёма %lu с — перепривязка %u\n", quiet / 1000UL, netRebinds);
+    bindSockets();
+    lastRxMs = now;                      // новый интервал ожидания
+    return;
+  }
+
+  if (everRx) {                          // раньше приём был — это авария, а не «реле выключено»
+    Serial.println(F("[net] приём не восстановился — перезагрузка"));
+    restartAt = now + 100;
+  }
+}
+#endif
 
 // ------------------------------------------------------- логика датчика
 #if ROLE == ROLE_SENSOR
@@ -662,6 +733,28 @@ void sendStateJson() {
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
 }
+
+#if ROLE == ROLE_SENSOR
+// Диагностика сети: видно, живы ли сокеты и давно ли был приём.
+void handleDiag() {
+  String j;
+  j.reserve(240);
+  j += F("{\"udp\":");      j += String(udpReady ? 1 : 0);
+  j += F(",\"ever_rx\":");  j += String(everRx ? 1 : 0);
+  j += F(",\"rx_age\":");   j += String(lastRxMs ? (millis() - lastRxMs) / 1000UL : 0);
+  j += F(",\"rebinds\":");  j += String(netRebinds);
+  j += F(",\"heap\":");     j += String(ESP.getFreeHeap());
+  j += F(",\"reset\":\"");  j += ESP.getResetReason(); j += '"';
+  j += F(",\"wifi\":");     j += String((int)WiFi.status());
+  j += F(",\"rssi\":");     j += String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  j += F(",\"ip\":\"");     j += WiFi.localIP().toString(); j += '"';
+  j += F(",\"flash_real\":"); j += String(ESP.getFlashChipRealSize());
+  j += F(",\"flash_cfg\":");  j += String(ESP.getFlashChipSize());
+  j += '}';
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+#endif
 
 void handleRoot() {
   server.sendHeader("Cache-Control", "no-store, max-age=0");
@@ -982,6 +1075,7 @@ void setup() {
   server.on("/api/set",      HTTP_GET, handleSet);
   server.on("/api/override", HTTP_GET, handleOverride);
   server.on("/api/sched",    HTTP_GET, handleSched);
+  server.on("/api/diag",     HTTP_GET, handleDiag);
 #endif
   server.on("/api/wifi",     HTTP_GET, handleWifi);
   server.on("/api/scan",     HTTP_GET, handleScan);
@@ -991,7 +1085,14 @@ void setup() {
   server.onNotFound(handleNotFound);
   server.begin();
 
+#if ROLE == ROLE_SENSOR
+  bindSockets();
+  Serial.printf("[sys] reset: %s, flash %u/%u, heap %u\n",
+                ESP.getResetReason().c_str(), ESP.getFlashChipRealSize(),
+                ESP.getFlashChipSize(), ESP.getFreeHeap());
+#else
   udp.begin(UDP_PORT);
+#endif
 }
 
 // -------------------------------------------------------------------- loop
@@ -1025,6 +1126,9 @@ void loop() {
 #endif
 
   netTick(now);
+#if ROLE == ROLE_SENSOR
+  netHealthTick(now);
+#endif
 
   static uint32_t lastLog = 0;
   if (timeAfter(now, lastLog + 300000UL)) {
