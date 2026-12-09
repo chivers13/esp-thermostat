@@ -514,6 +514,7 @@ static void udpTick(uint32_t now) {
 #if ROLE == ROLE_SENSOR
       lastRxMs = now;
       everRx   = true;
+      netRebinds = 0;        // пришёл настоящий пакет — счётчик аварий сброшен
 #endif
 #if ROLE == ROLE_SENSOR
       handleAck(buf, now);
@@ -541,7 +542,8 @@ static void netHealthTick(uint32_t now) {
 
   uint32_t base  = lastRxMs ? lastRxMs : bootMs;
   uint32_t quiet = now - base;
-  if (quiet < 300000UL) { netRebinds = 0; return; }   // приём есть — всё хорошо
+  if (quiet < 300000UL) return;          // приём есть — всё хорошо
+                                         // (счётчик сбрасывается только реальным пакетом)
 
   if (netRebinds < 2) {
     netRebinds++;
