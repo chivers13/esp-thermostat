@@ -164,9 +164,12 @@ REMOTE → основной: TS2 <токен> T <chipId hex> <температу
   на странице предупреждение и `fallback: 1`. Если нет и локального —
   реле выключается.
 * Эндпоинты: `GET /api/source?id=0|<chipId>` — выбрать,
-  `GET /api/name?id=0|<chipId>&n=<имя>` — переименовать.
-  В `/api/state` — массив `sensors[]` (`id`, `name`, `t`, `age`, `ok`, `cur`)
-  и поля `srcname`, `srcid`, `srckind`, `srcok`, `fallback`.
+  `GET /api/name?id=0|<chipId>&n=<имя>` — переименовать,
+  `GET /api/drop?id=<chipId>` — забыть внешний датчик (освободить слот;
+  если он был выбран — возврат на локальный).
+  В `/api/state` — массив `sensors[]` (`id`, `name`, `t`, `age`, `ok`, `cur`),
+  поля `srcname`, `srcid`, `srckind`, `srcok`, `fallback` и счётчики
+  `used`, `max`, `full`.
 
 ---
 

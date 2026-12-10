@@ -77,6 +77,8 @@ border-radius:10px;margin-bottom:6px;background:#12171e}
 .sen .sname{flex:1;min-width:0;margin:0;padding:6px 8px;font-size:13.5px;background:#0f141a}
 .sen .stemp{font-size:14px;font-weight:600;white-space:nowrap}
 .sen .sage{font-size:11px;color:var(--mut);white-space:nowrap}
+.sen .del2{flex:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
+background:#241a1c;color:#ff8f8f;font-size:16px;line-height:1;cursor:pointer;padding:0}
 details{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
 summary{cursor:pointer;list-style:none;color:var(--mut);font-size:13.5px;padding:8px 0;user-select:none}
 summary::-webkit-details-marker{display:none}
@@ -361,6 +363,16 @@ function buildSensors(list){
     var t=document.createElement('span'); t.className='stemp';
     var a=document.createElement('span'); a.className='sage';
     row.appendChild(r); row.appendChild(n); row.appendChild(t); row.appendChild(a);
+    if(s.id!==0){
+      var x=document.createElement('button'); x.className='del2'; x.textContent='×';
+      x.title='Забыть датчик';
+      x.onclick=function(){
+        if(!confirm('Забыть датчик «'+s.name+'»? Если он включён, появится снова.')) return;
+        fetch('/api/drop?id='+s.id,{cache:'no-store'}).then(function(r){return r.json()})
+          .then(function(j){ st=j; render(); });
+      };
+      row.appendChild(x);
+    }
     box.appendChild(row);
   });
 }
@@ -384,13 +396,17 @@ function renderSensors(){
     var radio=row.querySelector('input[type=radio]');
     if(radio && document.activeElement!==radio) radio.checked=!!s.cur;
   }
+  var hint='';
+  var bad=false;
   if(st.fallback){
-    $('srcHint').textContent='нет данных от «'+st.srcname+'», работаю по локальному';
-    $('srcHint').className='link bad';
+    hint='нет данных от «'+st.srcname+'», работаю по локальному';
+    bad=true;
   } else {
-    $('srcHint').textContent=st.srcname?('источник: '+st.srcname):'';
-    $('srcHint').className='link';
+    hint=st.srcname?('источник: '+st.srcname):'';
   }
+  if(st.full) hint += (hint?' · ':'')+'таблица заполнена ('+(st.max||6)+'), новые не добавляются';
+  $('srcHint').textContent=hint;
+  $('srcHint').className='link'+(bad?' bad':'');
 }
 
 function anyDirty(){ for(var k in dirtyFields) if(dirtyFields[k]) return true; return false; }

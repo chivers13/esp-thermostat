@@ -876,6 +876,13 @@ void sendStateJson() {
     j += '}';
   }
   j += ']';
+  {
+    int used = 0;
+    for (int i = 0; i < MAX_REMOTES; i++) if (cfg.sens[i].id) used++;
+    j += F(",\"used\":"); j += String(used);
+    j += F(",\"max\":");  j += String(MAX_REMOTES);
+    j += F(",\"full\":"); j += String(used >= MAX_REMOTES ? 1 : 0);
+  }
   j += F(",\"min_on_left\":");  j += String(relayOn  ? max(0L, (long)cfg.minOnSec  - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
   j += F(",\"min_off_left\":"); j += String(!relayOn ? max(0L, (long)cfg.minOffSec - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
 #elif ROLE == ROLE_RELAY
@@ -975,6 +982,27 @@ void handleName() {
       if (i >= 0) copyName(cfg.sens[i].name, sizeof(cfg.sens[i].name), server.arg("n"));
     }
     scheduleSave();
+  }
+  sendStateJson();
+}
+
+// Забыть внешний датчик: освободить слот. Если он был выбран — вернуться
+// на локальный. Сам блок, если включён, снова появится в списке.
+void handleDrop() {
+  if (server.hasArg("id")) {
+    uint32_t id = (uint32_t)strtoul(server.arg("id").c_str(), nullptr, 10);
+    int i = findSensorSlot(id);
+    if (id != 0 && i >= 0) {
+      cfg.sens[i].id     = 0;
+      cfg.sens[i].name[0] = 0;
+      sensT[i]    = 0;
+      sensLast[i] = 0;
+      if (cfg.srcKind == 1 && cfg.srcId == id) {
+        cfg.srcKind = 0;
+        cfg.srcId   = 0;
+      }
+      scheduleSave();
+    }
   }
   sendStateJson();
 }
@@ -1314,6 +1342,7 @@ void setup() {
   server.on("/api/diag",     HTTP_GET, handleDiag);
   server.on("/api/source",   HTTP_GET, handleSource);
   server.on("/api/name",     HTTP_GET, handleName);
+  server.on("/api/drop",     HTTP_GET, handleDrop);
 #elif ROLE == ROLE_REMOTE
   server.on("/api/set",      HTTP_GET, handleRemoteSet);
 #endif
