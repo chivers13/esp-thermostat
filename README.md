@@ -420,4 +420,4 @@ esphome/
 ```
 
 Проверено: компилируется `arduino-cli` для `esp8266:esp8266:generic`,
-Flash 1MB (FS:64KB OTA:~470KB), код ~340 КБ, прошивка 386 КБ, RAM 38 %.
+Flash 1MB (FS:64KB OTA:~470KB), код ~340 КБ, прошивка 385 792 байта, RAM 38 %.

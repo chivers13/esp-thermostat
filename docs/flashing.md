@@ -156,11 +156,15 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 2. В мониторе порта (115200) увидите:
 
 ```
-Термостат v1.0
+Термостат v2.4.2 — блок ДАТЧИКА
 [cfg] EEPROM пустая -> значения по умолчанию
 [ds] найдено датчиков: 1
+[net] сокеты: udp=1, heap 41000
 [wifi] MyWiFi, IP 192.168.1.42
 ```
+
+У блока реле первая строка будет `Термостат v2.0 — блок РЕЛЕ`, строки `[ds]`
+и `[net]` отсутствуют.
 
 3. Откройте в браузере `http://192.168.1.42` или `http://termostat.local`.
 
@@ -197,16 +201,22 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ```powershell
 arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
-  --upload-field password=ВАШ_ПАРОЛЬ firmware/thermostat2
+  --upload-field password= --input-file firmware/bin/sensor-2.4.2.bin
 ```
 
-Поле `--upload-field password=` указывайте всегда. Если пароль пустой —
-оставьте значение пустым (`--upload-field password=`), иначе CLI запросит
-пароль и не завершит заливку.
+Поле `--upload-field password=` указывайте всегда. При пустом `OTA_PASSWORD`
+оставьте его пустым, иначе CLI запросит пароль и не завершит заливку; если
+пароль задан — `--upload-field password=ВАШ_ПАРОЛЬ`.
 
-`arduino-cli upload` сам пересобирает скетч и **не принимает**
-`--build-property`. Для реле сначала соберите бинарник с `-DROLE=2`
-(см. раздел 8), а потом заливайте его через `--input-file`.
+Если `arduino-cli` не видит сетевой порт и принимает IP за COM-порт, заливайте
+через `espota.py` (ниже). OTA работает, только когда плата может подключиться
+к компьютеру: тот же сегмент сети, без NAT, виртуальной машины и изоляции
+клиентов. В режиме только своей точки доступа (`Termostat-XXXX`) OTA не
+работает.
+
+`arduino-cli upload` с `--input-file` заливает готовый `.bin` без пересборки
+и не применяет `--build-property`. Для реле сначала соберите бинарник
+с `-DROLE=2` (см. раздел 8), а потом заливайте его через `--input-file`.
 
 Альтернатива — залить готовый `.bin` напрямую через `espota.py` из ядра
 ESP8266. Используйте системный Python 3.11:
