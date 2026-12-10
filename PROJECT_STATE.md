@@ -59,7 +59,7 @@ DS18B20, роль `REMOTE`. До 6 штук, только измеряют и ш
 
 ---
 
-## 3. Что залито сейчас
+## 3. Прошивки: что залито и что готово
 
 | Блок | Файл | Размер | Роль |
 |---|---|---|---|
@@ -69,7 +69,7 @@ DS18B20, роль `REMOTE`. До 6 штук, только измеряют и ш
 | Котёл | `firmware/bin/relay-2.0.bin` | 355 616 | RELAY: реле, сторож, страница статуса (залит) |
 
 * `sensor-2.5.0`: SHA-256 `5651CD0C1E1DAB0D648CC59CE995C9EAC13C1F00BB39BB0D79BA3E6F7E571304`.
-* `remote-1.0`: SHA-256 `B51EF80CA9BEA4D6…`.
+* `remote-1.0`: SHA-256 `B51EF80CA9BEA4D62046BB4C00EF6526FCE0DB3BFA1815F0194950EDFD4E0BAC`.
 * Реле: SHA-256 `3AEBA640B54F6ED5F9CA0BDA0CB91671E5187C11757B3ABF9EA8411A0B2E6E95`.
 * Все платы ESP-01S, Flash 1 МБ, раскладка `1M64` (OTA ~470 КБ).
 * Сборка роли RELAY из ветки отличается от `relay-2.0.bin` только из-за
@@ -121,7 +121,7 @@ REMOTE → основной: TS2 <токен> T <chipId hex> <температу
 
 ---
 
-## 5. Расписание и оверрайд
+## 5. Расписание, оверрайд и источник температуры
 
 * Время — по **NTP** (`pool.ntp.org`, `time.google.com`), часовой пояс +3
   (`TZ_OFFSET_SEC` в `config.h`). Часов у ESP-01S нет.
@@ -175,14 +175,15 @@ REMOTE → основной: TS2 <токен> T <chipId hex> <температу
 
 ## 6. Wi-Fi и доступ к странице
 
-* Оба блока в одной сети 2.4 ГГц, WPA2 (ESP не умеет 5 ГГц и WPA3-only).
+* Все блоки в одной сети 2.4 ГГц, WPA2 (ESP не умеет 5 ГГц и WPA3-only).
 * Через 15 с после включения блок поднимает свою точку доступа
   `Termostat-XXXX` (пароль `12345678`), даже если уже в домашней сети:
-  **10 минут**, а в прошивке датчика 2.5.0 — **3 минуты**. Если сети нет —
-  точка остаётся включённой.
+  **10 минут** у реле, **3 минуты** у основного и внешних датчиков. Если
+  сети нет — точка остаётся включённой.
 * Кнопки в разделе Wi-Fi: «Включить точку доступа», «Забыть сеть и
   перезагрузить».
-* Имена: `termostat.local` (датчик), `rele.local` (реле).
+* Имена: `termostat.local` (основной), `rele.local` (реле),
+  `datchik-XXXX.local` (внешний, XXXX — последние 4 hex chipId).
 
 ---
 
@@ -196,6 +197,10 @@ arduino-cli upload  -p COM4 --fqbn esp8266:esp8266:generic --board-options "eesz
 # реле (роль RELAY)
 arduino-cli compile --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
   --build-property "compiler.cpp.extra_flags=-DROLE=2" firmware/thermostat2
+
+# дополнительный датчик (роль REMOTE)
+arduino-cli compile --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
+  --build-property "compiler.cpp.extra_flags=-DROLE=3" firmware/thermostat2
 ```
 
 Первая прошивка — по проводу (CH340 + переходник ESP-01, GPIO0 → GND при
@@ -208,7 +213,8 @@ arduino-cli upload -p <IP> --fqbn esp8266:esp8266:generic `
 ```
 
 Поле `password=` указывается даже при пустом `OTA_PASSWORD`, иначе CLI
-пытается спросить пароль.
+пытается спросить пароль. Для внешнего датчика вместо `sensor-2.5.0.bin`
+подставляется `remote-1.0.bin`.
 
 Если `arduino-cli` не находит сетевой порт (IP принимается за COM-порт),
 заливайте готовый `.bin` через `espota.py` системным Python 3.11:
