@@ -66,6 +66,19 @@ padding:8px 10px;font-size:12.5px;color:#9fc7ff}
 .ovrbar span{flex:1}
 .ovrbar button{background:none;border:0;color:#9fc7ff;text-decoration:underline;
 font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
+.winbar{display:none;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;
+background:rgba(255,138,61,.12);border:1px solid rgba(255,138,61,.35);border-radius:12px;
+padding:8px 10px;font-size:12.5px;color:#ffb27a}
+.winbar.show{display:flex}
+.winbar span{flex:1}
+.winbar button{background:none;border:0;color:#ffb27a;text-decoration:underline;
+font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
+canvas{width:100%;height:170px;display:block;margin-top:6px}
+.loglist{max-height:260px;overflow:auto;margin-top:4px}
+.logrow{display:flex;gap:8px;font-size:12.5px;padding:5px 2px;border-bottom:1px solid var(--line)}
+.logrow:last-child{border-bottom:0}
+.logrow .lt{flex:0 0 78px;color:var(--mut);white-space:nowrap}
+.logrow .lc{flex:1}
 .note{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:6px 0 0}
 .link{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 2px}
 .link.bad{color:var(--err)}
@@ -149,6 +162,10 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
     <span id="ovrtxt"></span>
     <button id="ovrclear">вернуть</button>
   </div>
+  <div class="winbar" id="winbar">
+    <span id="wintxt"></span>
+    <button id="winclear">возобновить</button>
+  </div>
 
   <div class="modes">
     <button class="tab" id="bHeat">Обогрев</button>
@@ -163,6 +180,17 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
     <summary>Датчики температуры</summary>
     <div id="sensors"></div>
     <div class="link" id="srcHint"></div>
+  </details>
+
+  <details id="histBox">
+    <summary>График за сутки</summary>
+    <canvas id="chart"></canvas>
+    <div class="link" id="chartInfo"></div>
+  </details>
+
+  <details id="logBox">
+    <summary>Журнал событий</summary>
+    <div class="loglist" id="logList"></div>
   </details>
 
   <details id="sett">
@@ -278,6 +306,14 @@ function render(){
     $('ovrbar').className = 'ovrbar show';
   } else {
     $('ovrbar').className = 'ovrbar';
+  }
+  if (st.win && st.winleft > 0) {
+    var wd = new Date(Date.now() + st.winleft * 1000);
+    $('wintxt').textContent = 'окно открыто · пауза до ' +
+      ('0' + wd.getHours()).slice(-2) + ':' + ('0' + wd.getMinutes()).slice(-2);
+    $('winbar').className = 'winbar show';
+  } else {
+    $('winbar').className = 'winbar';
   }
   if($('clk')) $('clk').innerHTML = st.tsync
     ? 'сейчас <b>'+st.clock+'</b> · '+['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][st.wd]
@@ -421,6 +457,77 @@ function updateUnsaved(){
 }
 function clearDirty(){ dirtyFields={}; updateUnsaved(); }
 
+// ------------------------- график за сутки и журнал событий -----------------
+var EVN={1:'старт',2:'реле включено',3:'реле выключено',4:'датчик потерян',
+  5:'датчик найден',6:'новый датчик',7:'смена источника',8:'окно открыто',
+  9:'пауза окончена',10:'Wi-Fi подключён',11:'Wi-Fi потерян'};
+
+function ageText(s){
+  if(s<60) return s+' с';
+  if(s<3600) return Math.floor(s/60)+' мин';
+  if(s<86400) return Math.floor(s/3600)+' ч';
+  return Math.floor(s/86400)+' д';
+}
+
+function loadLog(){
+  fetch('/api/log',{cache:'no-store'}).then(function(r){return r.json()}).then(function(list){
+    var box=$('logList'); if(!box) return;
+    box.innerHTML='';
+    if(!list || !list.length){ box.textContent='пока пусто'; return; }
+    list.forEach(function(e){
+      var row=document.createElement('div'); row.className='logrow';
+      var t=document.createElement('span'); t.className='lt';
+      t.textContent=ageText(e.age)+' назад';
+      var c=document.createElement('span'); c.className='lc';
+      var s=EVN[e.code]||('событие '+e.code);
+      if(e.name) s+=' «'+e.name+'»';
+      if(e.t!==null && e.t!==undefined) s+=' · '+Number(e.t).toFixed(1)+' °C';
+      c.textContent=s;
+      row.appendChild(t); row.appendChild(c); box.appendChild(row);
+    });
+  }).catch(function(){});
+}
+
+function loadHist(){
+  fetch('/api/history',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(drawHist).catch(function(){});
+}
+
+function drawHist(j){
+  var c=$('chart'); if(!c || !c.clientWidth) return;
+  var dpr=window.devicePixelRatio||1, w=c.clientWidth, h=170;
+  c.width=w*dpr; c.height=h*dpr;
+  var ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  var d=(j&&j.data)||[], n=d.length, vals=[];
+  for(var i=0;i<n;i++) if(d[i]!==null && d[i]!==undefined) vals.push(d[i]);
+  if(!vals.length){ $('chartInfo').textContent='данных пока нет'; return; }
+  var mn=Math.min.apply(null,vals), mx=Math.max.apply(null,vals);
+  if(mx-mn<2){ var mid=(mn+mx)/2; mn=mid-1; mx=mid+1; }
+  var L=36,R=6,T=8,B=16;
+  function X(i){ return L+(w-L-R)*i/(n-1); }
+  function Y(v){ return T+(h-T-B)*(1-(v-mn)/(mx-mn)); }
+  ctx.strokeStyle='#252e3a'; ctx.lineWidth=1; ctx.font='10px sans-serif';
+  for(var k=0;k<=3;k++){
+    var yy=T+(h-T-B)*k/3;
+    ctx.beginPath(); ctx.moveTo(L,yy); ctx.lineTo(w-R,yy); ctx.stroke();
+    ctx.fillStyle='#8795a6'; ctx.textAlign='right';
+    ctx.fillText((mx-(mx-mn)*k/3).toFixed(1),L-4,yy+3);
+  }
+  ctx.strokeStyle='#ff8a3d'; ctx.lineWidth=2; ctx.beginPath();
+  var started=false;
+  for(var i2=0;i2<n;i2++){
+    var v=d[i2];
+    if(v===null||v===undefined){ started=false; continue; }
+    if(!started){ ctx.moveTo(X(i2),Y(v)); started=true; }
+    else ctx.lineTo(X(i2),Y(v));
+  }
+  ctx.stroke();
+  ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.fillText('−24 ч',L,h-4);
+  ctx.textAlign='right'; ctx.fillText('сейчас',w-R,h-4);
+  $('chartInfo').textContent='мин '+mn.toFixed(1)+' °C · макс '+mx.toFixed(1)+' °C';
+}
+
 function poll(){
   fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()})
     .then(function(j){ st=j; render(); })
@@ -468,6 +575,11 @@ $('ovrsel').onclick=function(e){
 $('ovrclear').onclick=function(){
   fetch('/api/override?clear=1',{cache:'no-store'}).then(function(r){return r.json()})
     .then(function(j){ st=j; render(); });
+};
+
+$('winclear').onclick=function(){
+  fetch('/api/window?clear=1',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){ st=j; render(); loadLog(); });
 };
 
 $('minus').onclick=function(){ setTarget(curT()-0.5); };
@@ -715,6 +827,13 @@ $('copyDay').onclick=function(){
 };
 
 $('sched').addEventListener('toggle', function(){ if(this.open && !schedDirty) loadSched(); });
+
+$('histBox').addEventListener('toggle', function(){ if(this.open) loadHist(); });
+$('logBox').addEventListener('toggle', function(){ if(this.open) loadLog(); });
+setInterval(function(){
+  if($('histBox').open) loadHist();
+  if($('logBox').open) loadLog();
+}, 30000);
 
 setTimeout(loadSched, 1200);
 poll(); timer=setInterval(poll,3000);

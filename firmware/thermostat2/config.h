@@ -31,7 +31,7 @@
   #define FW_VERSION      "1.0"           // версия дополнительного датчика
   #define DEVICE_HOSTNAME "datchik"       // http://datchik-XXXX.local (суффикс по chipId)
 #else
-  #define FW_VERSION      "2.5.0"         // версия основного блока
+  #define FW_VERSION      "2.6.0"         // версия основного блока
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 
@@ -50,6 +50,14 @@
 #define REMOTE_SEND_MS     10000UL      // как часто внешний датчик шлёт температуру
 #define REMOTE_TIMEOUT_MS  45000UL      // нет пакетов дольше -> датчик потерян
 #define NAME_MAX           24           // байт под имя (UTF-8), основной и внешние
+
+// ------------------------------------------------- история и открытое окно ---
+#define HIST_SIZE          1440         // минут в сутках (1 точка = 1 минута)
+#define HIST_STEP_MS       60000UL      // шаг истории
+#define WINDOW_LOOKBACK_MIN 10          // сравниваем с температурой N минут назад
+#define WINDOW_DROP_C       1.0f        // падение на столько °C за N минут = окно
+#define WINDOW_PAUSE_MS     (15UL * 60000UL)   // пауза отопления
+#define LOG_SIZE           40           // событий в журнале
 
 // ------------------------------------------------- домашняя сеть по умолч. ---
 #define WIFI_SSID       "MyWiFi"

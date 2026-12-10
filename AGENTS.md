@@ -1,4 +1,4 @@
-﻿# Термостат на ESP — правила проекта
+# Термостат на ESP — правила проекта
 
 ## Первым делом
 
@@ -15,12 +15,13 @@
 | `firmware/thermostat2/` | **актуальная** прошивка: один скетч, три роли (SENSOR, RELAY, REMOTE) |
 | `firmware/thermostat2/config.h` | роль, пины, токен, Wi-Fi по умолчанию, часовой пояс |
 | `firmware/thermostat2/webui.h` | три HTML-страницы (основной, реле, доп. датчик) в PROGMEM |
-| `firmware/bin/` | готовые бинарники: `sensor-2.5.0.bin` (SENSOR, ветка), `remote-1.0.bin` (REMOTE, ветка), `sensor-2.4.2.bin` (SENSOR, залит), `relay-2.0.bin` (RELAY, залит) |
+| `firmware/bin/` | готовые бинарники: `sensor-2.6.0.bin` (SENSOR, ветка), `remote-1.0.bin` (REMOTE, ветка), `sensor-2.4.2.bin` (SENSOR, залит), `relay-2.0.bin` (RELAY, залит) |
 | `docs/wiring.md` | пайка, распиновка ESP-01S, как найти площадки прозвонкой |
 | `docs/boiler.md` | подключение к котлу, проверка клемм, настройки котла |
 | `docs/flashing.md` | первая прошивка (CH340), OTA |
 | `docs/v2-two-blocks.md` | архитектура блоков, протокол, поведение при сбоях |
 | `docs/multi-sensor.md` | несколько датчиков: сборка REMOTE, протокол TS2, выбор источника и отказ |
+| `docs/analytics.md` | открытое окно, график за сутки, журнал событий и их API |
 | `docs/img/` | схема подключения (SVG) и скриншоты интерфейса |
 | `esphome/` | альтернатива для Home Assistant: два узла (датчик, реле) и автоматизация; **не совместима** с Arduino-прошивкой и в текущей сборке не используется |
 

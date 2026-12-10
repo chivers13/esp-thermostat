@@ -179,6 +179,47 @@ bool     relayOn       = false;   // текущее состояние реле 
   // Внешние датчики: имена в cfg.sens[], свежесть и температура — здесь
   float    sensT[MAX_REMOTES];
   uint32_t sensLast[MAX_REMOTES];
+
+  // ------------------------------------------------ журнал и история
+#define HIST_NONE (-32768)
+#define EV_REBOOT      1
+#define EV_RELAY_ON    2
+#define EV_RELAY_OFF   3
+#define EV_SENSOR_LOST 4
+#define EV_SENSOR_OK   5
+#define EV_REMOTE_ADD  6
+#define EV_SOURCE      7
+#define EV_WINDOW_ON   8
+#define EV_WINDOW_OFF  9
+#define EV_WIFI_ON     10
+#define EV_WIFI_OFF    11
+
+  struct __attribute__((packed)) EventRec {
+    uint32_t ms;      // millis() на момент события
+    int16_t  t10;     // температура ×10 или HIST_NONE
+    uint8_t  code;
+    uint8_t  arg;     // слот датчика + 1 (0 = локальный/нет)
+  };
+
+  EventRec events[LOG_SIZE];
+  uint8_t  evPos   = 0;
+  uint8_t  evCount = 0;
+
+  int16_t  hist[HIST_SIZE];      // температура ×10 по минутам, HIST_NONE = нет данных
+  uint16_t histPos = 0;
+  uint32_t histAt  = 0;
+  uint32_t histSrc = 0xFFFFFFFF; // какой источник записан (0 = локальный)
+  uint32_t windowUntil = 0;      // пауза «открыто окно» до millis()
+
+  static void logAdd(uint8_t code, float t, uint8_t arg = 0) {
+    EventRec &e = events[evPos];
+    e.ms   = millis();
+    e.code = code;
+    e.arg  = arg;
+    e.t10  = isnan(t) ? HIST_NONE : (int16_t)lroundf(t * 10);
+    evPos  = (evPos + 1) % LOG_SIZE;
+    if (evCount < LOG_SIZE) evCount++;
+  }
 #elif ROLE == ROLE_RELAY
   uint32_t lastCmdMs    = 0;
   float    remoteTemp   = NAN;
@@ -389,6 +430,9 @@ void setRelay(bool on) {
   digitalWrite(PIN_RELAY, on ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
 #endif
   Serial.printf("[relay] %s\n", on ? "ВКЛ" : "ВЫКЛ");
+#if ROLE == ROLE_SENSOR
+  logAdd(on ? EV_RELAY_ON : EV_RELAY_OFF, sensorOk ? tempC : NAN);
+#endif
 }
 
 #if ROLE == ROLE_SENSOR
@@ -429,6 +473,15 @@ void stopAP() {
 }
 
 void netTick(uint32_t now) {
+#if ROLE == ROLE_SENSOR
+  static bool wifiWasUp = false;
+  bool wifiUp = (WiFi.status() == WL_CONNECTED);
+  if (wifiUp != wifiWasUp) {
+    wifiWasUp = wifiUp;
+    logAdd(wifiUp ? EV_WIFI_ON : EV_WIFI_OFF, NAN);
+  }
+#endif
+
   if (apAt && timeAfter(now, apAt)) {
     apAt = 0;
     if (!apStarted) { startAP(); apUntil = now + AP_WINDOW_MS; }
@@ -559,6 +612,7 @@ static int ensureSensorSlot(uint32_t id) {
       char def[NAME_MAX + 1];
       snprintf(def, sizeof(def), "Датчик %04X", (unsigned)(id & 0xFFFF));
       copyStr(cfg.sens[i].name, sizeof(cfg.sens[i].name), String(def));
+      logAdd(EV_REMOTE_ADD, NAN, (uint8_t)(i + 1));
       scheduleSave();
       return i;
     }
@@ -677,8 +731,12 @@ void sensorTick(uint32_t now) {
           Serial.println(F("[ds] ошибка чтения"));
         } else {
           tempC      = t + cfg.offset;
+          bool wasOk  = sensorOk;
           sensorOk   = true;
           lastGoodMs = now;
+#if ROLE == ROLE_SENSOR
+          if (!wasOk) logAdd(EV_SENSOR_OK, tempC);
+#endif
         }
       }
     }
@@ -692,7 +750,12 @@ void sensorTick(uint32_t now) {
     if (sensors.getDeviceCount() == 0) return;
   }
 
-  if (sensorOk && !timeAfter(lastGoodMs + SENSOR_LOST_MS, now)) sensorOk = false;
+  if (sensorOk && !timeAfter(lastGoodMs + SENSOR_LOST_MS, now)) {
+    sensorOk = false;
+#if ROLE == ROLE_SENSOR
+    logAdd(EV_SENSOR_LOST, NAN);
+#endif
+  }
 
   if (!timeAfter(now, measureAt + MEASURE_PERIOD)) return;
   measureAt = now;
@@ -718,7 +781,75 @@ static float sourceTemp(uint32_t now, bool &fallback) {
   return (sensorOk && !isnan(tempC)) ? tempC : NAN;
 }
 
+// ------------------------------------------------- история и открытое окно
+// Что записываем: 0 = локальный, slot+1 = внешний, 0xFFFFFFFF = нет данных
+static uint32_t effectiveSource(uint32_t now) {
+  if (cfg.srcKind == 1 && cfg.srcId) {
+    int i = findSensorSlot(cfg.srcId);
+    if (i >= 0 && sensLast[i] && !timeAfter(now, sensLast[i] + REMOTE_TIMEOUT_MS))
+      return (uint32_t)i + 1;
+  }
+  return (sensorOk && !isnan(tempC)) ? 0 : 0xFFFFFFFF;
+}
+
+static void historyReset() {
+  for (int i = 0; i < HIST_SIZE; i++) hist[i] = HIST_NONE;
+  histPos = 0;
+}
+
+static bool windowActive(uint32_t now) {
+  return windowUntil && !timeAfter(now, windowUntil);
+}
+
+static void windowStart(uint32_t now, float t) {
+  windowUntil = now + WINDOW_PAUSE_MS;
+  logAdd(EV_WINDOW_ON, t);
+  Serial.println(F("[win] резкое падение — пауза отопления"));
+  if (relayOn) { setRelay(false); markSwitch(); }
+}
+
+static void windowClear() {
+  if (!windowUntil) return;
+  windowUntil = 0;
+  logAdd(EV_WINDOW_OFF, NAN);
+}
+
+void historyTick(uint32_t now) {
+  if (histAt && !timeAfter(now, histAt + HIST_STEP_MS)) return;
+  histAt = now;
+
+  uint32_t src = effectiveSource(now);
+  if (src != histSrc) {           // сменился источник — рвём график, чтобы
+    historyReset();               // не принять скачок за открытое окно
+    histSrc = src;
+  }
+
+  bool fallback;
+  float t = sourceTemp(now, fallback);
+  int16_t v = (isnan(t) || src == 0xFFFFFFFF) ? HIST_NONE
+                                              : (int16_t)lroundf(t * 10.0f);
+  hist[histPos] = v;
+  histPos = (histPos + 1) % HIST_SIZE;
+
+  if (windowActive(now)) return;
+  int idx = (histPos + HIST_SIZE - (WINDOW_LOOKBACK_MIN + 1)) % HIST_SIZE;
+  int16_t oldV = hist[idx];
+  if (v != HIST_NONE && oldV != HIST_NONE &&
+      (oldV - v) >= (int16_t)lroundf(WINDOW_DROP_C * 10.0f)) {
+    windowStart(now, t);
+  }
+}
+
 void controlTick(uint32_t now) {
+  if (windowActive(now)) {        // окно открыто — не греем, таймеры не важны
+    if (relayOn) { setRelay(false); markSwitch(); }
+    return;
+  }
+  if (windowUntil) {              // пауза закончилась
+    windowUntil = 0;
+    logAdd(EV_WINDOW_OFF, NAN);
+  }
+
   bool fallback;
   float t = sourceTemp(now, fallback);
   if (isnan(t)) {
@@ -855,6 +986,14 @@ void sendStateJson() {
   }
   j += '"';
 
+  {
+    uint32_t nowM = millis();
+    bool win = windowActive(nowM);
+    j += F(",\"win\":"); j += String(win ? 1 : 0);
+    j += F(",\"winleft\":");
+    j += String(win ? (long)((windowUntil - nowM) / 1000UL) : 0L);
+  }
+
   // Все датчики: локальный (id 0) и внешние
   j += F(",\"sensors\":[{\"id\":0,\"name\":\"");
   jsonAddEscaped(j, cfg.localName);
@@ -958,6 +1097,8 @@ void handleRoot() {
 // Выбор источника температуры: id=0 — локальный, иначе chipId внешнего
 void handleSource() {
   if (server.hasArg("id")) {
+    uint8_t  oldKind = cfg.srcKind;
+    uint32_t oldId   = cfg.srcId;
     uint32_t id = (uint32_t)strtoul(server.arg("id").c_str(), nullptr, 10);
     if (id == 0) {
       cfg.srcKind = 0;
@@ -966,7 +1107,14 @@ void handleSource() {
       cfg.srcKind = 1;
       cfg.srcId   = id;
     }
-    scheduleSave();
+    if (cfg.srcKind != oldKind || cfg.srcId != oldId) {
+      int slot = (cfg.srcKind == 1) ? findSensorSlot(cfg.srcId) : -1;
+      logAdd(EV_SOURCE, NAN, (uint8_t)(slot >= 0 ? slot + 1 : 0));
+      windowClear();
+      historyReset();
+      histSrc = 0xFFFFFFFF;
+      scheduleSave();
+    }
   }
   sendStateJson();
 }
@@ -1000,11 +1148,68 @@ void handleDrop() {
       if (cfg.srcKind == 1 && cfg.srcId == id) {
         cfg.srcKind = 0;
         cfg.srcId   = 0;
+        logAdd(EV_SOURCE, NAN, 0);
+        windowClear();
+        historyReset();
+        histSrc = 0xFFFFFFFF;
       }
       scheduleSave();
     }
   }
   sendStateJson();
+}
+
+// Отменить паузу «окно открыто» вручную
+void handleWindow() {
+  if (server.hasArg("clear")) windowClear();
+  sendStateJson();
+}
+
+// График за сутки: 288 точек по 5 минут (берём ближайшую минуту)
+void sendHistoryJson() {
+  String j;
+  j.reserve(1800);
+  j += F("{\"step\":300,\"n\":288,\"data\":[");
+  for (int i = 0; i < 288; i++) {
+    int back = (287 - i) * 5;
+    int idx  = (histPos + HIST_SIZE - 1 - back) % HIST_SIZE;
+    if (i) j += ',';
+    if (hist[idx] == HIST_NONE) j += F("null");
+    else j += String(hist[idx] / 10.0f, 1);
+  }
+  j += F("]}");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+// Журнал событий, новые сверху
+void sendLogJson() {
+  String j;
+  j.reserve(1400);
+  j += '[';
+  for (int k = 0; k < evCount; k++) {
+    int idx = (evPos + LOG_SIZE - 1 - k) % LOG_SIZE;
+    EventRec &e = events[idx];
+    if (k) j += ',';
+    j += F("{\"age\":");  j += String((millis() - e.ms) / 1000UL);
+    j += F(",\"code\":"); j += String(e.code);
+    j += F(",\"arg\":");  j += String(e.arg);
+    j += F(",\"t\":");
+    if (e.t10 == HIST_NONE) j += F("null");
+    else j += String(e.t10 / 10.0f, 1);
+    if (e.code == EV_REMOTE_ADD || e.code == EV_SOURCE) {
+      const char *nm = "";
+      if (e.arg == 0) nm = cfg.localName;
+      else if (e.arg <= MAX_REMOTES && cfg.sens[e.arg - 1].id) nm = cfg.sens[e.arg - 1].name;
+      j += F(",\"name\":\"");
+      jsonAddEscaped(j, nm);
+      j += '"';
+    }
+    j += '}';
+  }
+  j += ']';
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
 }
 
 void handleSet() {
@@ -1034,7 +1239,7 @@ void handleSet() {
     if (m == MODE_OFF || m == MODE_HEAT) {
       // «Выключено» — ручная команда, гасим сразу, не дожидаясь мин. работы
       if (cfg.mode != m && m == MODE_OFF) { setRelay(false); markSwitch(); }
-      if (m == MODE_OFF) { cfg.ovrActive = 0; cfg.ovrUntil = 0; }  // оверрайд не нужен
+      if (m == MODE_OFF) { cfg.ovrActive = 0; cfg.ovrUntil = 0; windowClear(); }  // оверрайд и окно не нужны
       cfg.mode = (uint8_t)m;
       scheduleSave();
     }
@@ -1318,6 +1523,9 @@ void setup() {
 #if ROLE == ROLE_SENSOR
   lastSwitchMs = bootMs;
   recomputeTarget();
+  historyReset();
+  histSrc = 0xFFFFFFFF;
+  logAdd(EV_REBOOT, NAN);
 #endif
 #endif
 
@@ -1343,6 +1551,9 @@ void setup() {
   server.on("/api/source",   HTTP_GET, handleSource);
   server.on("/api/name",     HTTP_GET, handleName);
   server.on("/api/drop",     HTTP_GET, handleDrop);
+  server.on("/api/history",  HTTP_GET, sendHistoryJson);
+  server.on("/api/log",      HTTP_GET, sendLogJson);
+  server.on("/api/window",   HTTP_GET, handleWindow);
 #elif ROLE == ROLE_REMOTE
   server.on("/api/set",      HTTP_GET, handleRemoteSet);
 #endif
@@ -1388,6 +1599,7 @@ void loop() {
   static uint32_t schedAt = 0;
   if (timeAfter(now, schedAt + 1000UL)) { schedAt = now; recomputeTarget(); }
   sensorTick(now);
+  historyTick(now);
   controlTick(now);
   commTick(now);
 #elif ROLE == ROLE_REMOTE
