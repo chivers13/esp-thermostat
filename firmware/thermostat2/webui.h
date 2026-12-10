@@ -69,15 +69,17 @@ font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
 .note{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:6px 0 0}
 .link{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 2px}
 .link.bad{color:var(--err)}
-.sen{display:flex;align-items:center;gap:8px;padding:7px 8px;border:1px solid var(--line);
+.sen{display:grid;grid-template-columns:18px minmax(0,1fr) 62px 70px 30px;gap:8px;
+align-items:center;padding:7px 8px;border:1px solid var(--line);
 border-radius:10px;margin-bottom:6px;background:#12171e}
 .sen.cur{border-color:rgba(90,169,255,.5);background:rgba(90,169,255,.08)}
 .sen.bad{opacity:.55}
-.sen input[type=radio]{width:18px;height:18px;accent-color:var(--blue);margin:0;flex:none}
-.sen .sname{flex:1;min-width:0;margin:0;padding:6px 8px;font-size:13.5px;background:#0f141a}
-.sen .stemp{font-size:14px;font-weight:600;white-space:nowrap}
-.sen .sage{font-size:11px;color:var(--mut);white-space:nowrap}
-.sen .del2{flex:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
+.sen input[type=radio]{width:18px;height:18px;accent-color:var(--blue);margin:0}
+.sen .sname{width:100%;min-width:0;margin:0;padding:6px 8px;font-size:13.5px;background:#0f141a}
+.sen .stemp{font-size:14px;font-weight:600;white-space:nowrap;text-align:right}
+.sen .sage{font-size:11px;color:var(--mut);white-space:nowrap;text-align:right;
+overflow:hidden;text-overflow:ellipsis}
+.sen .del2{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
 background:#241a1c;color:#ff8f8f;font-size:16px;line-height:1;cursor:pointer;padding:0}
 details{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
 summary{cursor:pointer;list-style:none;color:var(--mut);font-size:13.5px;padding:8px 0;user-select:none}
@@ -363,16 +365,19 @@ function buildSensors(list){
     var t=document.createElement('span'); t.className='stemp';
     var a=document.createElement('span'); a.className='sage';
     row.appendChild(r); row.appendChild(n); row.appendChild(t); row.appendChild(a);
-    if(s.id!==0){
-      var x=document.createElement('button'); x.className='del2'; x.textContent='×';
-      x.title='Забыть датчик';
+    var x=document.createElement('button'); x.className='del2'; x.textContent='×';
+    x.title='Забыть датчик';
+    if(s.id===0){
+      x.disabled=true;
+      x.style.visibility='hidden';     // держим колонку, чтобы строки были ровные
+    } else {
       x.onclick=function(){
         if(!confirm('Забыть датчик «'+s.name+'»? Если он включён, появится снова.')) return;
         fetch('/api/drop?id='+s.id,{cache:'no-store'}).then(function(r){return r.json()})
           .then(function(j){ st=j; render(); });
       };
-      row.appendChild(x);
     }
+    row.appendChild(x);
     box.appendChild(row);
   });
 }
