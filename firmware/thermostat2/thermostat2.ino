@@ -186,6 +186,7 @@ bool     relayOn       = false;   // текущее состояние реле 
   // Внешние датчики: имена в cfg.sens[], свежесть и температура — здесь
   float    sensT[MAX_REMOTES];
   uint32_t sensLast[MAX_REMOTES];
+  bool     sensOnline[MAX_REMOTES];     // был ли датчик на связи (для журнала)
 
   // ------------------------------------------------ журнал и история
 #define HIST_NONE (-32768)
@@ -681,6 +682,7 @@ static int ensureSensorSlot(uint32_t id) {
   for (i = 0; i < MAX_REMOTES; i++) {
     if (cfg.sens[i].id == 0) {
       cfg.sens[i].id = id;
+      sensOnline[i] = false;
       char def[NAME_MAX + 1];
       snprintf(def, sizeof(def), "Датчик %04X", (unsigned)(id & 0xFFFF));
       copyStr(cfg.sens[i].name, sizeof(cfg.sens[i].name), String(def));
@@ -726,10 +728,26 @@ static void handleRemoteTemp(char *line, uint32_t now) {
   float t = atof(tok[4]);
   if (!id || t < -55.0f || t > 125.0f) return;
 
-  int i = ensureSensorSlot(id);
+  int i = findSensorSlot(id);
+  bool known = (i >= 0);
+  if (!known) i = ensureSensorSlot(id);
   if (i < 0) return;
+  if (known && !sensOnline[i])
+    logAdd(EV_SENSOR_OK, t, (uint8_t)(i + 1));   // вернулся после потери/старта
+  sensOnline[i] = true;
   sensT[i]    = t;
   sensLast[i] = now;
+}
+
+// Проверка потери внешних датчиков (нет пакетов 45 с) — пишем в журнал один раз
+static void remoteHealthTick(uint32_t now) {
+  for (int i = 0; i < MAX_REMOTES; i++) {
+    if (!cfg.sens[i].id || !sensOnline[i]) continue;
+    if (!sensLast[i] || timeAfter(now, sensLast[i] + REMOTE_TIMEOUT_MS)) {
+      sensOnline[i] = false;
+      logAdd(EV_SENSOR_LOST, NAN, (uint8_t)(i + 1));
+    }
+  }
 }
 #endif
 
@@ -1228,8 +1246,9 @@ void handleDrop() {
     if (id != 0 && i >= 0) {
       cfg.sens[i].id     = 0;
       cfg.sens[i].name[0] = 0;
-      sensT[i]    = 0;
-      sensLast[i] = 0;
+      sensT[i]      = 0;
+      sensLast[i]   = 0;
+      sensOnline[i] = false;
       if (cfg.srcKind == 1 && cfg.srcId == id) {
         cfg.srcKind = 0;
         cfg.srcId   = 0;
@@ -1282,7 +1301,8 @@ void sendLogJson() {
     j += F(",\"t\":");
     if (e.t10 == HIST_NONE) j += F("null");
     else j += String(e.t10 / 10.0f, 1);
-    if (e.code == EV_REMOTE_ADD || e.code == EV_SOURCE) {
+    if (e.code == EV_REMOTE_ADD || e.code == EV_SOURCE ||
+        ((e.code == EV_SENSOR_LOST || e.code == EV_SENSOR_OK) && e.arg != 0)) {
       const char *nm = "";
       if (e.arg == 0) nm = cfg.localName;
       else if (e.arg <= MAX_REMOTES && cfg.sens[e.arg - 1].id) nm = cfg.sens[e.arg - 1].name;
@@ -1699,6 +1719,7 @@ void loop() {
   static uint32_t schedAt = 0;
   if (timeAfter(now, schedAt + 1000UL)) { schedAt = now; recomputeTarget(); }
   sensorTick(now);
+  remoteHealthTick(now);
   historyTick(now);
   controlTick(now);
   commTick(now);
