@@ -66,9 +66,34 @@ padding:8px 10px;font-size:12.5px;color:#9fc7ff}
 .ovrbar span{flex:1}
 .ovrbar button{background:none;border:0;color:#9fc7ff;text-decoration:underline;
 font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
+.winbar{display:none;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;
+background:rgba(255,138,61,.12);border:1px solid rgba(255,138,61,.35);border-radius:12px;
+padding:8px 10px;font-size:12.5px;color:#ffb27a}
+.winbar.show{display:flex}
+.winbar span{flex:1}
+.winbar button{background:none;border:0;color:#ffb27a;text-decoration:underline;
+font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
+canvas{width:100%;height:170px;display:block;margin-top:6px}
+.loglist{max-height:260px;overflow:auto;margin-top:4px}
+.logrow{display:flex;gap:8px;font-size:12.5px;padding:5px 2px;border-bottom:1px solid var(--line)}
+.logrow:last-child{border-bottom:0}
+.logrow .lt{flex:0 0 78px;color:var(--mut);white-space:nowrap}
+.logrow .lc{flex:1}
 .note{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:6px 0 0}
 .link{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 2px}
 .link.bad{color:var(--err)}
+.sen{display:grid;grid-template-columns:18px minmax(0,1fr) 62px 70px 30px;gap:8px;
+align-items:center;padding:7px 8px;border:1px solid var(--line);
+border-radius:10px;margin-bottom:6px;background:#12171e}
+.sen.cur{border-color:rgba(90,169,255,.5);background:rgba(90,169,255,.08)}
+.sen.bad{opacity:.55}
+.sen input[type=radio]{width:18px;height:18px;accent-color:var(--blue);margin:0}
+.sen .sname{width:100%;min-width:0;margin:0;padding:6px 8px;font-size:13.5px;background:#0f141a}
+.sen .stemp{font-size:14px;font-weight:600;white-space:nowrap;text-align:right}
+.sen .sage{font-size:11px;color:var(--mut);white-space:nowrap;text-align:right;
+overflow:hidden;text-overflow:ellipsis}
+.sen .del2{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);
+background:#241a1c;color:#ff8f8f;font-size:16px;line-height:1;cursor:pointer;padding:0}
 details{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
 summary{cursor:pointer;list-style:none;color:var(--mut);font-size:13.5px;padding:8px 0;user-select:none}
 summary::-webkit-details-marker{display:none}
@@ -116,7 +141,7 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
   </header>
 
   <div class="now" id="tnow">--.-<span>°C</span></div>
-  <div class="hint">сейчас в комнате</div>
+  <div class="hint" id="hint">сейчас в комнате</div>
 
   <div class="setter">
     <button class="round" id="minus" aria-label="минус">−</button>
@@ -137,6 +162,10 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
     <span id="ovrtxt"></span>
     <button id="ovrclear">вернуть</button>
   </div>
+  <div class="winbar" id="winbar">
+    <span id="wintxt"></span>
+    <button id="winclear">возобновить</button>
+  </div>
 
   <div class="modes">
     <button class="tab" id="bHeat">Обогрев</button>
@@ -146,6 +175,23 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
   <div class="note" id="note"></div>
   <div class="link" id="link">реле: —</div>
   <div class="warn" id="warn"></div>
+
+  <details id="sensorsBox" open>
+    <summary>Датчики температуры</summary>
+    <div id="sensors"></div>
+    <div class="link" id="srcHint"></div>
+  </details>
+
+  <details id="histBox">
+    <summary>График за сутки</summary>
+    <canvas id="chart"></canvas>
+    <div class="link" id="chartInfo"></div>
+  </details>
+
+  <details id="logBox">
+    <summary>Журнал событий</summary>
+    <div class="loglist" id="logList"></div>
+  </details>
 
   <details id="sett">
     <summary>Настройки</summary>
@@ -201,11 +247,12 @@ var st=null, lock=0, timer=0;
 var dirtyFields={};                      // какие поля настроек правит пользователь
 var schedDirty=false;
 var ovrMode='event';                     // длительность оверрайда, выбранная на странице
+var sensorSig='', nameDirty={}, nameTimers={};
 
 function setPill(){
   if(!st) return;
   var c='off', t='ВЫКЛЮЧЕН';
-  if(!st.sensor){ c='err'; t='НЕТ ДАТЧИКА'; }
+  if(!st.srcok){ c='err'; t='НЕТ ДАТЧИКА'; }
   else if(st.relay){ c='hot'; t='ГРЕЕТ'; }
   else if(st.mode===0){ c='off'; t='ВЫКЛЮЧЕН'; }
   else { c='idle'; t='ЖДЁТ'; }
@@ -260,6 +307,14 @@ function render(){
   } else {
     $('ovrbar').className = 'ovrbar';
   }
+  if (st.win && st.winleft > 0) {
+    var wd = new Date(Date.now() + st.winleft * 1000);
+    $('wintxt').textContent = 'окно открыто · пауза до ' +
+      ('0' + wd.getHours()).slice(-2) + ':' + ('0' + wd.getMinutes()).slice(-2);
+    $('winbar').className = 'winbar show';
+  } else {
+    $('winbar').className = 'winbar';
+  }
   if($('clk')) $('clk').innerHTML = st.tsync
     ? 'сейчас <b>'+st.clock+'</b> · '+['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][st.wd]
     : 'время не синхронизировано (нет интернета) — расписание не работает';
@@ -267,8 +322,9 @@ function render(){
   $('bOff').className  = 'tab' + (st.mode===0?' active':'');
 
   var n='';
-  if(!st.sensor) n='Датчик DS18B20 не отвечает';
+  if(!st.srcok) n='Нет данных от источника температуры';
   else if(st.relay) n='Горелка работает';
+  else if(st.fallback) n='Нет данных от «'+st.srcname+'», работаю по локальному';
   else if(st.min_off_left>0 && st.mode===1) n='Пауза перед включением: '+fd(st.min_off_left);
   else if(st.mode===0) n='Обогрев отключён';
   else n='Температура в норме';
@@ -291,6 +347,9 @@ function render(){
   $('warn').textContent=w;
   $('warn').className='warn'+(w?' show':'');
 
+  $('hint').textContent = 'сейчас · ' + (st.srcname || 'комната');
+  renderSensors();
+
   $('fl1').textContent = st.ssid + (st.rssi? ' · '+st.rssi+' dBm':'') + ' · '+st.ip;
   $('fl2').textContent = 'работает '+fmtUp(st.up)+' · v'+st.ver;
 
@@ -307,12 +366,167 @@ function render(){
 
 function fd(s){ var m=Math.floor(s/60), r=s%60; return m+':'+(r<10?'0':'')+r; }
 
+// ------------------------- список датчиков и выбор источника -----------------
+function fmtAge(s){
+  if(s===null || s===undefined) return '';
+  if(s<5) return 'только что';
+  if(s<60) return s+' с';
+  return Math.floor(s/60)+' мин';
+}
+
+function saveName(id, val){
+  fetch('/api/name?id='+id+'&n='+encodeURIComponent(val),{cache:'no-store'})
+    .then(function(r){return r.json()})
+    .then(function(j){ delete nameDirty[id]; st=j; render(); })
+    .catch(function(){});
+}
+
+function buildSensors(list){
+  var box=$('sensors'); box.innerHTML='';
+  list.forEach(function(s){
+    var row=document.createElement('div'); row.className='sen';
+    var r=document.createElement('input'); r.type='radio'; r.name='src';
+    r.checked=!!s.cur;
+    r.onchange=function(){
+      fetch('/api/source?id='+s.id,{cache:'no-store'}).then(function(x){return x.json()})
+        .then(function(j){ st=j; render(); });
+    };
+    var n=document.createElement('input'); n.type='text'; n.className='sname';
+    n.value=s.name; n.maxLength=24;
+    n.oninput=function(){
+      nameDirty[s.id]=1;
+      clearTimeout(nameTimers[s.id]);
+      nameTimers[s.id]=setTimeout(function(){ saveName(s.id, n.value); },900);
+    };
+    var t=document.createElement('span'); t.className='stemp';
+    var a=document.createElement('span'); a.className='sage';
+    row.appendChild(r); row.appendChild(n); row.appendChild(t); row.appendChild(a);
+    var x=document.createElement('button'); x.className='del2'; x.textContent='×';
+    x.title='Забыть датчик';
+    if(s.id===0){
+      x.disabled=true;
+      x.style.visibility='hidden';     // держим колонку, чтобы строки были ровные
+    } else {
+      x.onclick=function(){
+        if(!confirm('Забыть датчик «'+s.name+'»? Если он включён, появится снова.')) return;
+        fetch('/api/drop?id='+s.id,{cache:'no-store'}).then(function(r){return r.json()})
+          .then(function(j){ st=j; render(); });
+      };
+    }
+    row.appendChild(x);
+    box.appendChild(row);
+  });
+}
+
+function renderSensors(){
+  if(!st) return;
+  var list=st.sensors||[];
+  var sig=list.map(function(s){return s.id;}).join(',');
+  if(sig!==sensorSig){ sensorSig=sig; buildSensors(list); }
+  var rows=$('sensors').children;
+  for(var i=0;i<list.length && i<rows.length;i++){
+    var s=list[i], row=rows[i];
+    row.className='sen'+(s.cur?' cur':'')+(s.ok?'':' bad');
+    var inp=row.querySelector('.sname');
+    if(inp && document.activeElement!==inp && !nameDirty[s.id]) inp.value=s.name;
+    row.querySelector('.stemp').textContent=(s.t===null||s.t===undefined)?'—':Number(s.t).toFixed(1)+' °C';
+    var a=row.querySelector('.sage');
+    if(!s.ok) a.textContent='нет данных';
+    else if(s.id===0) a.textContent='';
+    else a.textContent='· '+fmtAge(s.age);
+    var radio=row.querySelector('input[type=radio]');
+    if(radio && document.activeElement!==radio) radio.checked=!!s.cur;
+  }
+  var hint='';
+  var bad=false;
+  if(st.fallback){
+    hint='нет данных от «'+st.srcname+'», работаю по локальному';
+    bad=true;
+  } else {
+    hint=st.srcname?('источник: '+st.srcname):'';
+  }
+  if(st.full) hint += (hint?' · ':'')+'таблица заполнена ('+(st.max||6)+'), новые не добавляются';
+  $('srcHint').textContent=hint;
+  $('srcHint').className='link'+(bad?' bad':'');
+}
+
 function anyDirty(){ for(var k in dirtyFields) if(dirtyFields[k]) return true; return false; }
 function updateUnsaved(){
   var el=$('unsaved'); if(!el) return;
   el.textContent = anyDirty() ? 'есть несохранённые изменения' : '';
 }
 function clearDirty(){ dirtyFields={}; updateUnsaved(); }
+
+// ------------------------- график за сутки и журнал событий -----------------
+var EVN={1:'старт',2:'реле включено',3:'реле выключено',4:'датчик потерян',
+  5:'датчик найден',6:'новый датчик',7:'смена источника',8:'окно открыто',
+  9:'пауза окончена',10:'Wi-Fi подключён',11:'Wi-Fi потерян'};
+
+function ageText(s){
+  if(s<60) return s+' с';
+  if(s<3600) return Math.floor(s/60)+' мин';
+  if(s<86400) return Math.floor(s/3600)+' ч';
+  return Math.floor(s/86400)+' д';
+}
+
+function loadLog(){
+  fetch('/api/log',{cache:'no-store'}).then(function(r){return r.json()}).then(function(list){
+    var box=$('logList'); if(!box) return;
+    box.innerHTML='';
+    if(!list || !list.length){ box.textContent='пока пусто'; return; }
+    list.forEach(function(e){
+      var row=document.createElement('div'); row.className='logrow';
+      var t=document.createElement('span'); t.className='lt';
+      t.textContent=ageText(e.age)+' назад';
+      var c=document.createElement('span'); c.className='lc';
+      var s=EVN[e.code]||('событие '+e.code);
+      if(e.name) s+=' «'+e.name+'»';
+      if(e.t!==null && e.t!==undefined) s+=' · '+Number(e.t).toFixed(1)+' °C';
+      c.textContent=s;
+      row.appendChild(t); row.appendChild(c); box.appendChild(row);
+    });
+  }).catch(function(){});
+}
+
+function loadHist(){
+  fetch('/api/history',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(drawHist).catch(function(){});
+}
+
+function drawHist(j){
+  var c=$('chart'); if(!c || !c.clientWidth) return;
+  var dpr=window.devicePixelRatio||1, w=c.clientWidth, h=170;
+  c.width=w*dpr; c.height=h*dpr;
+  var ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  var d=(j&&j.data)||[], n=d.length, vals=[];
+  for(var i=0;i<n;i++) if(d[i]!==null && d[i]!==undefined) vals.push(d[i]);
+  if(!vals.length){ $('chartInfo').textContent='данных пока нет'; return; }
+  var mn=Math.min.apply(null,vals), mx=Math.max.apply(null,vals);
+  if(mx-mn<2){ var mid=(mn+mx)/2; mn=mid-1; mx=mid+1; }
+  var L=36,R=6,T=8,B=16;
+  function X(i){ return L+(w-L-R)*i/(n-1); }
+  function Y(v){ return T+(h-T-B)*(1-(v-mn)/(mx-mn)); }
+  ctx.strokeStyle='#252e3a'; ctx.lineWidth=1; ctx.font='10px sans-serif';
+  for(var k=0;k<=3;k++){
+    var yy=T+(h-T-B)*k/3;
+    ctx.beginPath(); ctx.moveTo(L,yy); ctx.lineTo(w-R,yy); ctx.stroke();
+    ctx.fillStyle='#8795a6'; ctx.textAlign='right';
+    ctx.fillText((mx-(mx-mn)*k/3).toFixed(1),L-4,yy+3);
+  }
+  ctx.strokeStyle='#ff8a3d'; ctx.lineWidth=2; ctx.beginPath();
+  var started=false;
+  for(var i2=0;i2<n;i2++){
+    var v=d[i2];
+    if(v===null||v===undefined){ started=false; continue; }
+    if(!started){ ctx.moveTo(X(i2),Y(v)); started=true; }
+    else ctx.lineTo(X(i2),Y(v));
+  }
+  ctx.stroke();
+  ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.fillText('−24 ч',L,h-4);
+  ctx.textAlign='right'; ctx.fillText('сейчас',w-R,h-4);
+  $('chartInfo').textContent='мин '+mn.toFixed(1)+' °C · макс '+mx.toFixed(1)+' °C';
+}
 
 function poll(){
   fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()})
@@ -361,6 +575,11 @@ $('ovrsel').onclick=function(e){
 $('ovrclear').onclick=function(){
   fetch('/api/override?clear=1',{cache:'no-store'}).then(function(r){return r.json()})
     .then(function(j){ st=j; render(); });
+};
+
+$('winclear').onclick=function(){
+  fetch('/api/window?clear=1',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){ st=j; render(); loadLog(); });
 };
 
 $('minus').onclick=function(){ setTarget(curT()-0.5); };
@@ -609,6 +828,13 @@ $('copyDay').onclick=function(){
 
 $('sched').addEventListener('toggle', function(){ if(this.open && !schedDirty) loadSched(); });
 
+$('histBox').addEventListener('toggle', function(){ if(this.open) loadHist(); });
+$('logBox').addEventListener('toggle', function(){ if(this.open) loadLog(); });
+setInterval(function(){
+  if($('histBox').open) loadHist();
+  if($('logBox').open) loadLog();
+}, 30000);
+
 setTimeout(loadSched, 1200);
 poll(); timer=setInterval(poll,3000);
 </script>
@@ -616,7 +842,7 @@ poll(); timer=setInterval(poll,3000);
 </html>
 )=====";
 
-#else
+#elif ROLE == ROLE_RELAY
 
 static const char INDEX_HTML[] PROGMEM = R"=====(
 <!doctype html>
@@ -777,6 +1003,225 @@ function poll(){
     .then(function(j){ st=j; render(); })
     .catch(function(){ document.body.className='s-err'; $('pill').textContent='НЕТ СВЯЗИ'; });
 }
+
+$('scan').onclick=function(){
+  $('scan').textContent='Сканирую…';
+  fetch('/api/scan').then(function(r){return r.json()}).then(function(list){
+    var sel=$('nets'); sel.innerHTML='<option value="">— выберите сеть —</option>';
+    list.forEach(function(n){
+      var o=document.createElement('option');
+      o.value=n.n; o.textContent=n.n+' ('+n.r+' dBm)'+(n.e?' *':'');
+      sel.appendChild(o);
+    });
+    $('scan').textContent='Найти сети';
+  }).catch(function(){ $('scan').textContent='Ошибка, повторите'; });
+};
+
+$('nets').onchange=function(){ if(this.value) $('ssid').value=this.value; };
+
+function wifiPoll(n){
+  if(n>22){
+    $('ok2').textContent='Не удалось подключиться — проверьте пароль и диапазон 2.4 ГГц';
+    $('ok2').className='ok show';
+    return;
+  }
+  fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    if(j.ip && j.ip.indexOf('192.168.4.')!==0){
+      $('ok2').textContent='Готово: '+j.ip+' — теперь переключите телефон в домашнюю сеть';
+      $('ok2').className='ok show';
+      return;
+    }
+    $('ok2').textContent='Подключаюсь к сети…';
+    $('ok2').className='ok show';
+    setTimeout(function(){ wifiPoll(n+1); },2000);
+  }).catch(function(){ setTimeout(function(){ wifiPoll(n+1); },2000); });
+}
+
+$('wset').onclick=function(){
+  var s=$('ssid').value.trim();
+  if(!s){ alert('Укажите имя сети'); return; }
+  if($('pass').value.length>0 && $('pass').value.length<8){ alert('Пароль короче 8 символов'); return; }
+  $('ok2').textContent='Подключаюсь…';
+  $('ok2').className='ok show';
+  fetch('/api/wifi?ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent($('pass').value))
+    .then(function(){ wifiPoll(0); });
+};
+
+$('apmode').onclick=function(){
+  fetch('/api/apmode',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    $('ok3').textContent='Точка доступа «'+j.apssid+'», пароль '+j.appass+' → '+j.apip;
+    $('ok3').className='ok show';
+  }).catch(function(){ $('ok3').textContent='Не получилось'; $('ok3').className='ok show'; });
+};
+
+$('forget').onclick=function(){
+  if(!confirm('Удалить сохранённую сеть? После перезагрузки устройство поднимет точку доступа, и Wi-Fi нужно будет указать заново.')) return;
+  $('ok3').textContent='Стираю настройки и перезагружаю…';
+  $('ok3').className='ok show';
+  fetch('/api/forget',{cache:'no-store'}).then(function(){ setTimeout(poll,4000); });
+};
+
+poll(); setInterval(poll,3000);
+</script>
+</body>
+</html>
+)=====";
+
+#else
+
+// Дополнительный датчик: температура, коррекция, Wi-Fi
+static const char INDEX_HTML[] PROGMEM = R"=====(
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#0e1116">
+<title>Датчик</title>
+<style>
+:root{--bg:#0e1116;--card:#171d25;--line:#252e3a;--txt:#e8eef6;--mut:#8795a6;
+--acc:#ff8a3d;--ok:#3ad39a;--err:#ff5f5f;--blue:#5aa9ff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%}
+body{background:radial-gradient(130% 70% at 50% 0,#1d2836 0,#0e1116 62%);color:var(--txt);
+font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+display:flex;justify-content:center;align-items:flex-start;padding:14px}
+.card{width:100%;max-width:430px;background:linear-gradient(180deg,#1a212b,#151a21);
+border:1px solid var(--line);border-radius:22px;padding:16px 18px 12px;
+box-shadow:0 24px 50px rgba(0,0,0,.45)}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.title{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
+.pill{font-size:12px;font-weight:600;letter-spacing:.06em;padding:5px 11px;border-radius:99px;
+background:#243040;color:#9fb0c4}
+body.s-on .pill{background:rgba(255,138,61,.16);color:var(--acc)}
+body.s-err .pill{background:rgba(255,95,95,.16);color:var(--err)}
+.now{font-size:58px;line-height:1.05;font-weight:600;letter-spacing:-.02em;margin-top:10px}
+.now span{font-size:24px;font-weight:400;color:var(--mut);margin-left:4px}
+.hint{color:var(--mut);font-size:13px;margin-bottom:4px}
+.hint.bad{color:var(--err)}
+.id{font-size:11.5px;color:#6c7a8b;letter-spacing:.08em;margin-bottom:14px}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
+summary{cursor:pointer;list-style:none;color:var(--mut);font-size:13.5px;padding:8px 0;user-select:none}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"›";float:right;font-size:20px;line-height:14px;transition:.2s;color:#5d6c7d}
+details[open] summary:after{transform:rotate(90deg)}
+label{display:block;font-size:12px;color:var(--mut);line-height:1.3;margin-bottom:8px}
+input[type=text],input[type=password],input[type=number],select{width:100%;margin-top:5px;
+background:#11161d;border:1px solid var(--line);border-radius:10px;color:var(--txt);
+padding:10px;font-size:15px;font-family:inherit;color-scheme:dark}
+select{appearance:none}
+input:focus,select:focus{outline:none;border-color:#3d5a7a}
+.save{width:100%;padding:12px;border-radius:12px;border:0;background:#2b3949;color:var(--txt);
+font-size:14.5px;font-weight:600;cursor:pointer;margin-top:4px}
+.ok{font-size:12.5px;color:var(--ok);text-align:center;min-height:16px;margin-top:6px;opacity:0;transition:.25s}
+.ok.show{opacity:1}
+.mini{display:block;width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:#1a222c;
+color:var(--txt);font-size:13px;cursor:pointer;margin-bottom:8px}
+.foot{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);
+font-size:11.5px;color:#6c7a8b;text-align:center;line-height:1.7}
+.warn{background:rgba(255,138,61,.1);border:1px solid rgba(255,138,61,.3);color:#ffb27a;
+border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:none}
+.warn.show{display:block}
+.note{font-size:12px;color:#6c7a8b;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <div class="title">Датчик · комната</div>
+    <div class="pill" id="pill">связь…</div>
+  </header>
+
+  <div class="now" id="tnow">--.-<span>°C</span></div>
+  <div class="hint" id="note">дополнительный датчик</div>
+  <div class="id" id="idline">ID —</div>
+
+  <div class="warn" id="warn"></div>
+
+  <details id="sett">
+    <summary>Настройки</summary>
+    <label>Коррекция, °C<input id="offset" type="number" step="0.1" min="-10" max="10"></label>
+    <button class="save" id="save">Сохранить</button>
+    <div class="ok" id="ok1">Сохранено</div>
+    <div class="note">Имя этого датчика задаётся на основном блоке.</div>
+  </details>
+
+  <details id="wifi">
+    <summary>Wi-Fi</summary>
+    <button class="mini" id="scan">Найти сети</button>
+    <select id="nets"><option value="">— выберите сеть —</option></select>
+    <div style="height:8px"></div>
+    <input id="ssid" type="text" placeholder="Имя сети (SSID)" maxlength="32">
+    <div style="height:8px"></div>
+    <input id="pass" type="password" placeholder="Пароль" maxlength="63">
+    <div style="height:10px"></div>
+    <button class="save" id="wset">Сохранить и подключиться</button>
+    <div class="ok" id="ok2">Подключаюсь…</div>
+
+    <div style="border-top:1px solid var(--line);margin:10px 0 6px"></div>
+    <button class="mini" id="apmode">Включить точку доступа</button>
+    <button class="mini" id="forget" style="color:#ff8f8f">Забыть сеть и перезагрузить</button>
+    <div class="ok" id="ok3"></div>
+  </details>
+
+  <div class="foot">
+    <div id="fl1">—</div>
+    <div id="fl2">—</div>
+  </div>
+</div>
+
+<script>
+var $=function(i){return document.getElementById(i)};
+var st=null;
+
+function fmtUp(s){
+  var d=Math.floor(s/86400), h=Math.floor(s%86400/3600), m=Math.floor(s%3600/60);
+  var r='';
+  if(d) r+=d+' д ';
+  if(h||d) r+=h+' ч ';
+  return r+m+' мин';
+}
+
+function render(){
+  if(!st) return;
+  var ok=!!st.sensor;
+  document.body.className='s-'+(ok?'on':'err');
+  $('pill').textContent=ok?'НОРМА':'НЕТ ДАТЧИКА';
+  $('tnow').innerHTML=(ok && st.t!==null && st.t!==undefined ? Number(st.t).toFixed(1) : '--.-')+'<span>°C</span>';
+  $('note').textContent=ok?'дополнительный датчик':'датчик DS18B20 не отвечает';
+  $('note').className='hint'+(ok?'':' bad');
+  $('idline').textContent='ID '+(st.id||'—');
+  if(document.activeElement!==$('offset')) $('offset').value=Number(st.offset).toFixed(1);
+
+  var w='';
+  if(st.ap && st.ip.indexOf('192.168.4.')===0){
+    w='Точка доступа «'+(st.apssid||'Termostat')+'», пароль '+(st.appass||'12345678')+', адрес '+st.ip;
+  } else if(st.ap){
+    w='Точка доступа включена. Адрес в домашней сети: '+st.ip;
+  }
+  $('warn').textContent=w;
+  $('warn').className='warn'+(w?' show':'');
+
+  $('fl1').textContent = st.ssid + (st.rssi? ' · '+st.rssi+' dBm':'') + ' · '+st.ip;
+  $('fl2').textContent = 'работает '+fmtUp(st.up)+' · v'+st.ver;
+}
+
+function poll(){
+  fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){ st=j; render(); })
+    .catch(function(){ document.body.className='s-err'; $('pill').textContent='НЕТ СВЯЗИ'; });
+}
+
+$('save').onclick=function(){
+  var v=parseFloat($('offset').value);
+  if(isNaN(v)) return;
+  fetch('/api/set?offset='+v,{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(j){
+      st=j; render();
+      $('ok1').className='ok show';
+      setTimeout(function(){ $('ok1').className='ok'; },1500);
+    });
+};
 
 $('scan').onclick=function(){
   $('scan').textContent='Сканирую…';

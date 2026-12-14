@@ -32,7 +32,7 @@
 #include <math.h>
 #include <time.h>
 
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   #include <OneWire.h>
   #include <DallasTemperature.h>
 #endif
@@ -43,6 +43,7 @@
 #define CFG_MAGIC    0x54534D31UL      // "TSM1"
 #define CFG_VERSION  1
 #define OVR_MARK     0x4F              // маркер: поля оверрайда в EEPROM инициализированы
+#define MULTI_MARK   0x4D              // маркер: поля нескольких датчиков инициализированы
 #define MODE_OFF     0
 #define MODE_HEAT    1
 
@@ -51,7 +52,7 @@
 #define SENSOR_LOST_MS   45000UL       // сколько терпим без данных
 #define SAVE_DELAY_MS     1500UL       // отложенная запись EEPROM
 #define AP_BOOT_DELAY_MS 15000UL       // точка доступа после включения
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   #define AP_WINDOW_MS  180000UL       // датчик: 3 минуты — меньше маяков, меньше нагрева рядом с DS18B20
 #else
   #define AP_WINDOW_MS  600000UL       // реле: 10 минут — удобнее для OTA у котла
@@ -65,6 +66,12 @@ struct __attribute__((packed)) SchedDay {
   uint8_t  n;                         // сколько событий (0..MAX_EVENTS)
   uint16_t minute[MAX_EVENTS];        // минуты от начала суток
   uint8_t  tempHalf[MAX_EVENTS];      // температура в половинных градусах (10..60)
+};
+
+// Внешний датчик: chipId и имя, заданное на основном блоке
+struct __attribute__((packed)) SensorCfg {
+  uint32_t id;                        // 0 = слот пуст
+  char     name[NAME_MAX + 1];
 };
 
 struct __attribute__((packed)) Settings {
@@ -93,6 +100,13 @@ struct __attribute__((packed)) Settings {
   uint8_t  ovrMark;         // OVR_MARK
   uint8_t  ovrPad;
   uint32_t ovrUntil;        // epoch окончания, 0 = бессрочно
+  // --- несколько датчиков (добавлено в конец, старые байты не сдвинуты) ---
+  uint8_t  multiMark;       // MULTI_MARK
+  uint8_t  srcKind;         // 0 = локальный, 1 = внешний
+  uint8_t  srcPad[2];
+  uint32_t srcId;           // chipId выбранного внешнего датчика
+  char     localName[NAME_MAX + 1];
+  SensorCfg sens[MAX_REMOTES];
 };
 
 Settings cfg;
@@ -106,6 +120,7 @@ bool     apBootDone    = false;
 bool     servicesReady = false;
 bool     otaEnabled    = false;
 char     apNameBuf[33] = "";
+char     devHost[24]   = "";      // hostname: termostat / rele / datchik-XXXX
 uint32_t apAt          = 0;
 uint32_t apUntil       = 0;
 uint32_t bootMs        = 0;
@@ -115,7 +130,7 @@ bool     savePending   = false;
 uint32_t lastWifiTry   = 0;
 uint32_t wifiTrialAt   = 0;
 
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
 // ---------------------------------------------------------- здоровье сети
 // На ESP8266 смена режима Wi-Fi (STA ↔ AP_STA) может закрыть сокеты: приём
 // молча умирает, а отправка продолжает работать (beginPacket создаёт сокет
@@ -138,18 +153,21 @@ static void bindSockets() {
 
 bool     relayOn       = false;   // текущее состояние реле (для обеих ролей)
 
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   OneWire           oneWire(PIN_ONEWIRE);
   DallasTemperature sensors(&oneWire);
 
   bool     sensorOk     = false;
   float    tempC        = NAN;
-  uint32_t lastSwitchMs = 0;
   uint32_t lastGoodMs   = 0;
   uint32_t lastScanMs   = 0;
   uint32_t measureAt    = 0;
   uint32_t convStart    = 0;
   bool     convPending  = false;
+#endif
+
+#if ROLE == ROLE_SENSOR
+  uint32_t lastSwitchMs = 0;
   uint32_t lastSendMs   = 0;
   uint32_t lastAckMs    = 0;
   bool     sentOnce     = false;
@@ -158,10 +176,56 @@ bool     relayOn       = false;   // текущее состояние реле 
   float    effTarget    = DEF_TARGET;   // температура с учётом расписания и оверрайда
   bool     effFromSched = false;
   bool     effFromOvr   = false;        // действует временный оверрайд
-#else
+  // Внешние датчики: имена в cfg.sens[], свежесть и температура — здесь
+  float    sensT[MAX_REMOTES];
+  uint32_t sensLast[MAX_REMOTES];
+
+  // ------------------------------------------------ журнал и история
+#define HIST_NONE (-32768)
+#define EV_REBOOT      1
+#define EV_RELAY_ON    2
+#define EV_RELAY_OFF   3
+#define EV_SENSOR_LOST 4
+#define EV_SENSOR_OK   5
+#define EV_REMOTE_ADD  6
+#define EV_SOURCE      7
+#define EV_WINDOW_ON   8
+#define EV_WINDOW_OFF  9
+#define EV_WIFI_ON     10
+#define EV_WIFI_OFF    11
+
+  struct __attribute__((packed)) EventRec {
+    uint32_t ms;      // millis() на момент события
+    int16_t  t10;     // температура ×10 или HIST_NONE
+    uint8_t  code;
+    uint8_t  arg;     // слот датчика + 1 (0 = локальный/нет)
+  };
+
+  EventRec events[LOG_SIZE];
+  uint8_t  evPos   = 0;
+  uint8_t  evCount = 0;
+
+  int16_t  hist[HIST_SIZE];      // температура ×10 по минутам, HIST_NONE = нет данных
+  uint16_t histPos = 0;
+  uint32_t histAt  = 0;
+  uint32_t histSrc = 0xFFFFFFFF; // какой источник записан (0 = локальный)
+  uint32_t windowUntil = 0;      // пауза «открыто окно» до millis()
+
+  static void logAdd(uint8_t code, float t, uint8_t arg = 0) {
+    EventRec &e = events[evPos];
+    e.ms   = millis();
+    e.code = code;
+    e.arg  = arg;
+    e.t10  = isnan(t) ? HIST_NONE : (int16_t)lroundf(t * 10);
+    evPos  = (evPos + 1) % LOG_SIZE;
+    if (evCount < LOG_SIZE) evCount++;
+  }
+#elif ROLE == ROLE_RELAY
   uint32_t lastCmdMs    = 0;
   float    remoteTemp   = NAN;
   char     lastCmdTxt[8] = "—";
+#elif ROLE == ROLE_REMOTE
+  uint32_t lastRemoteSendMs = 0;
 #endif
 
 // ------------------------------------------------------------------- утилиты
@@ -203,6 +267,7 @@ static bool getLocalTime(int &wd, int &hour, int &minute) {
 
 #if ROLE == ROLE_SENSOR
 void scheduleSave();          // определена ниже
+static float sourceTemp(uint32_t now, bool &fallback);   // определена ниже
 
 // ближайшее событие расписания в epoch; 0 — событий нет
 static uint32_t nextEventEpoch(int wd, int h, int m) {
@@ -356,6 +421,19 @@ void loadSettings() {
   }
   if (cfg.ovrTargetHalf < (uint8_t)(TEMP_MIN * 2) ||
       cfg.ovrTargetHalf > (uint8_t)(TEMP_MAX * 2)) cfg.ovrActive = 0;
+
+  // несколько датчиков: поля тоже добавлены в конец
+  if (cfg.multiMark != MULTI_MARK) {
+    cfg.srcKind = 0;
+    cfg.srcId   = 0;
+    memset(cfg.sens, 0, sizeof(cfg.sens));
+    copyStr(cfg.localName, sizeof(cfg.localName), String("Основной"));
+    cfg.multiMark = MULTI_MARK;
+    saveSettings();
+  }
+  if (cfg.localName[0] == 0)
+    copyStr(cfg.localName, sizeof(cfg.localName), String("Основной"));
+  if (cfg.srcKind > 1) cfg.srcKind = 0;
 }
 
 void scheduleSave() {
@@ -373,6 +451,9 @@ void setRelay(bool on) {
   digitalWrite(PIN_RELAY, on ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
 #endif
   Serial.printf("[relay] %s\n", on ? "ВКЛ" : "ВЫКЛ");
+#if ROLE == ROLE_SENSOR
+  logAdd(on ? EV_RELAY_ON : EV_RELAY_OFF, sensorOk ? tempC : NAN);
+#endif
 }
 
 #if ROLE == ROLE_SENSOR
@@ -391,14 +472,14 @@ void startAP() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(apNameBuf, AP_PASSWORD);
   Serial.printf("[wifi] точка доступа %s / %s\n", apNameBuf, AP_PASSWORD);
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   bindSockets();          // смена режима могла закрыть сокеты — привязываем заново
 #endif
 }
 
 void stopAP() {
   if (!apStarted) return;
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   // Режим Wi-Fi не переключаем: wifi_set_opmode рвёт сокеты (HTTP, OTA, UDP).
   // Достаточно погасить точку доступа, оставшись в AP_STA.
   WiFi.softAPdisconnect(false);
@@ -413,6 +494,15 @@ void stopAP() {
 }
 
 void netTick(uint32_t now) {
+#if ROLE == ROLE_SENSOR
+  static bool wifiWasUp = false;
+  bool wifiUp = (WiFi.status() == WL_CONNECTED);
+  if (wifiUp != wifiWasUp) {
+    wifiWasUp = wifiUp;
+    logAdd(wifiUp ? EV_WIFI_ON : EV_WIFI_OFF, NAN);
+  }
+#endif
+
   if (apAt && timeAfter(now, apAt)) {
     apAt = 0;
     if (!apStarted) { startAP(); apUntil = now + AP_WINDOW_MS; }
@@ -435,14 +525,14 @@ void netTick(uint32_t now) {
     if (!servicesReady) {
       servicesReady = true;
       Serial.printf("[wifi] %s, IP %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-      MDNS.begin(DEVICE_HOSTNAME);
+      MDNS.begin(devHost);
       MDNS.addService("http", "tcp", 80);
       configTime(TZ_OFFSET_SEC, 0, NTP_SERVER1, NTP_SERVER2);   // часы из интернета
-      ArduinoOTA.setHostname(DEVICE_HOSTNAME);
+      ArduinoOTA.setHostname(devHost);
       if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.setPassword(OTA_PASSWORD);
       ArduinoOTA.begin();
       otaEnabled = true;
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
       bindSockets();          // сеть поднялась — привязываем сокеты к рабочему интерфейсу
 #endif
     }
@@ -482,9 +572,11 @@ static void udpSendBroadcast(const char *msg) {
 
 #if ROLE == ROLE_SENSOR
 static void sendCommand(uint32_t now) {
+  bool fallback;
+  float t = sourceTemp(now, fallback);
   char buf[64];
   snprintf(buf, sizeof(buf), "TS1 %s %s %.2f",
-           cfg.token, relayOn ? "ON" : "OFF", sensorOk ? tempC : -99.0f);
+           cfg.token, relayOn ? "ON" : "OFF", isnan(t) ? -99.0f : t);
   udpSendBroadcast(buf);
   lastSendMs = now;
   sentOnce   = true;
@@ -500,7 +592,7 @@ static void handleAck(char *line, uint32_t now) {
   remoteRelay = (atoi(tok[3]) != 0);
   lastAckMs   = now;
 }
-#else
+#elif ROLE == ROLE_RELAY
 static void handleCommand(char *line, IPAddress from, uint16_t fromPort, uint32_t now) {
   char *tok[6];
   int n = 0;
@@ -525,6 +617,71 @@ static void handleCommand(char *line, IPAddress from, uint16_t fromPort, uint32_
 }
 #endif
 
+#if ROLE == ROLE_SENSOR
+// ---------------------------------------------------- внешние датчики (TS2)
+static int findSensorSlot(uint32_t id) {
+  for (int i = 0; i < MAX_REMOTES; i++) if (cfg.sens[i].id == id) return i;
+  return -1;
+}
+
+static int ensureSensorSlot(uint32_t id) {
+  int i = findSensorSlot(id);
+  if (i >= 0) return i;
+  for (i = 0; i < MAX_REMOTES; i++) {
+    if (cfg.sens[i].id == 0) {
+      cfg.sens[i].id = id;
+      char def[NAME_MAX + 1];
+      snprintf(def, sizeof(def), "Датчик %04X", (unsigned)(id & 0xFFFF));
+      copyStr(cfg.sens[i].name, sizeof(cfg.sens[i].name), String(def));
+      logAdd(EV_REMOTE_ADD, NAN, (uint8_t)(i + 1));
+      scheduleSave();
+      return i;
+    }
+  }
+  return -1;                      // таблица заполнена
+}
+
+// Обрезать имя по границе UTF-8, чтобы не разрезать русскую букву
+static void copyName(char *dst, size_t n, const String &src) {
+  String s = src;
+  s.trim();
+  if (s.length() > n - 1) {
+    size_t cut = n - 1;
+    while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;
+    s = s.substring(0, cut);
+  }
+  copyStr(dst, n, s);
+}
+
+// Экранирование для JSON: кавычки, слэши и управляющие символы
+static void jsonAddEscaped(String &out, const char *s) {
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
+    else if (c < 0x20) out += ' ';
+    else out += (char)c;
+  }
+}
+
+// TS2 <токен> T <chipId hex> <температура>
+static void handleRemoteTemp(char *line, uint32_t now) {
+  char *tok[6];
+  int n = 0;
+  for (char *p = strtok(line, " "); p && n < 6; p = strtok(NULL, " ")) tok[n++] = p;
+  if (n < 5) return;
+  if (strcmp(tok[0], "TS2") || strcmp(tok[1], cfg.token) || strcmp(tok[2], "T")) return;
+
+  uint32_t id = strtoul(tok[3], nullptr, 16);
+  float t = atof(tok[4]);
+  if (!id || t < -55.0f || t > 125.0f) return;
+
+  int i = ensureSensorSlot(id);
+  if (i < 0) return;
+  sensT[i]    = t;
+  sensLast[i] = now;
+}
+#endif
+
 static void udpTick(uint32_t now) {
   int size = udp.parsePacket();
   while (size > 0) {
@@ -536,10 +693,9 @@ static void udpTick(uint32_t now) {
       lastRxMs = now;
       everRx   = true;
       netRebinds = 0;        // пришёл настоящий пакет — счётчик аварий сброшен
-#endif
-#if ROLE == ROLE_SENSOR
       handleAck(buf, now);
-#else
+      handleRemoteTemp(buf, now);
+#elif ROLE == ROLE_RELAY
       handleCommand(buf, udp.remoteIP(), udp.remotePort(), now);
 #endif
     }
@@ -582,7 +738,7 @@ static void netHealthTick(uint32_t now) {
 #endif
 
 // ------------------------------------------------------- логика датчика
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
 void sensorTick(uint32_t now) {
   if (convPending) {
     if (timeAfter(now, convStart + CONV_TIME_MS)) {
@@ -596,8 +752,12 @@ void sensorTick(uint32_t now) {
           Serial.println(F("[ds] ошибка чтения"));
         } else {
           tempC      = t + cfg.offset;
+          bool wasOk  = sensorOk;
           sensorOk   = true;
           lastGoodMs = now;
+#if ROLE == ROLE_SENSOR
+          if (!wasOk) logAdd(EV_SENSOR_OK, tempC);
+#endif
         }
       }
     }
@@ -611,7 +771,12 @@ void sensorTick(uint32_t now) {
     if (sensors.getDeviceCount() == 0) return;
   }
 
-  if (sensorOk && !timeAfter(lastGoodMs + SENSOR_LOST_MS, now)) sensorOk = false;
+  if (sensorOk && !timeAfter(lastGoodMs + SENSOR_LOST_MS, now)) {
+    sensorOk = false;
+#if ROLE == ROLE_SENSOR
+    logAdd(EV_SENSOR_LOST, NAN);
+#endif
+  }
 
   if (!timeAfter(now, measureAt + MEASURE_PERIOD)) return;
   measureAt = now;
@@ -620,8 +785,95 @@ void sensorTick(uint32_t now) {
   convStart   = now;
 }
 
+#endif
+
+#if ROLE == ROLE_SENSOR
+// Температура источника: выбранный внешний, иначе локальный.
+// fallback = true, если выбранный внешний потерян и работаем по локальному.
+static float sourceTemp(uint32_t now, bool &fallback) {
+  fallback = false;
+  if (cfg.srcKind == 1 && cfg.srcId) {
+    int i = findSensorSlot(cfg.srcId);
+    bool fresh = (i >= 0) && sensLast[i] &&
+                 !timeAfter(now, sensLast[i] + REMOTE_TIMEOUT_MS);
+    if (fresh) return sensT[i];
+    fallback = true;
+  }
+  return (sensorOk && !isnan(tempC)) ? tempC : NAN;
+}
+
+// ------------------------------------------------- история и открытое окно
+// Что записываем: 0 = локальный, slot+1 = внешний, 0xFFFFFFFF = нет данных
+static uint32_t effectiveSource(uint32_t now) {
+  if (cfg.srcKind == 1 && cfg.srcId) {
+    int i = findSensorSlot(cfg.srcId);
+    if (i >= 0 && sensLast[i] && !timeAfter(now, sensLast[i] + REMOTE_TIMEOUT_MS))
+      return (uint32_t)i + 1;
+  }
+  return (sensorOk && !isnan(tempC)) ? 0 : 0xFFFFFFFF;
+}
+
+static void historyReset() {
+  for (int i = 0; i < HIST_SIZE; i++) hist[i] = HIST_NONE;
+  histPos = 0;
+}
+
+static bool windowActive(uint32_t now) {
+  return windowUntil && !timeAfter(now, windowUntil);
+}
+
+static void windowStart(uint32_t now, float t) {
+  windowUntil = now + WINDOW_PAUSE_MS;
+  logAdd(EV_WINDOW_ON, t);
+  Serial.println(F("[win] резкое падение — пауза отопления"));
+  if (relayOn) { setRelay(false); markSwitch(); }
+}
+
+static void windowClear() {
+  if (!windowUntil) return;
+  windowUntil = 0;
+  logAdd(EV_WINDOW_OFF, NAN);
+}
+
+void historyTick(uint32_t now) {
+  if (histAt && !timeAfter(now, histAt + HIST_STEP_MS)) return;
+  histAt = now;
+
+  uint32_t src = effectiveSource(now);
+  if (src != histSrc) {           // сменился источник — рвём график, чтобы
+    historyReset();               // не принять скачок за открытое окно
+    histSrc = src;
+  }
+
+  bool fallback;
+  float t = sourceTemp(now, fallback);
+  int16_t v = (isnan(t) || src == 0xFFFFFFFF) ? HIST_NONE
+                                              : (int16_t)lroundf(t * 10.0f);
+  hist[histPos] = v;
+  histPos = (histPos + 1) % HIST_SIZE;
+
+  if (windowActive(now)) return;
+  int idx = (histPos + HIST_SIZE - (WINDOW_LOOKBACK_MIN + 1)) % HIST_SIZE;
+  int16_t oldV = hist[idx];
+  if (v != HIST_NONE && oldV != HIST_NONE &&
+      (oldV - v) >= (int16_t)lroundf(WINDOW_DROP_C * 10.0f)) {
+    windowStart(now, t);
+  }
+}
+
 void controlTick(uint32_t now) {
-  if (!sensorOk || isnan(tempC)) {
+  if (windowActive(now)) {        // окно открыто — не греем, таймеры не важны
+    if (relayOn) { setRelay(false); markSwitch(); }
+    return;
+  }
+  if (windowUntil) {              // пауза закончилась
+    windowUntil = 0;
+    logAdd(EV_WINDOW_OFF, NAN);
+  }
+
+  bool fallback;
+  float t = sourceTemp(now, fallback);
+  if (isnan(t)) {
     if (relayOn) { setRelay(false); markSwitch(); }
     return;
   }
@@ -630,8 +882,8 @@ void controlTick(uint32_t now) {
   bool wantIdle = false;
 
   if (cfg.mode == MODE_HEAT) {
-    wantHeat = (tempC <= effTarget - cfg.hysteresis * 0.5f);
-    wantIdle = (tempC >= effTarget + cfg.hysteresis * 0.5f);
+    wantHeat = (t <= effTarget - cfg.hysteresis * 0.5f);
+    wantIdle = (t >= effTarget + cfg.hysteresis * 0.5f);
   } else {
     wantIdle = true;
   }
@@ -659,7 +911,18 @@ void commTick(uint32_t now) {
 
   if (changed || timeAfter(now, lastSendMs + interval)) sendCommand(now);
 }
-#else
+#elif ROLE == ROLE_REMOTE
+// Раз в REMOTE_SEND_MS шлём температуру основному блоку
+void remoteTick(uint32_t now) {
+  if (!sensorOk) return;
+  if (lastRemoteSendMs && !timeAfter(now, lastRemoteSendMs + REMOTE_SEND_MS)) return;
+  char buf[64];
+  snprintf(buf, sizeof(buf), "TS2 %s T %08X %.2f",
+           cfg.token, (unsigned)ESP.getChipId(), tempC);
+  udpSendBroadcast(buf);
+  lastRemoteSendMs = now;
+}
+#elif ROLE == ROLE_RELAY
 void relayTick(uint32_t now) {
   // сторожевой таймер: нет команд 5 минут -> обесточиваем котёл.
   // Сравнение знаковое: если lastCmdMs окажется «в будущем», это не авария.
@@ -676,8 +939,10 @@ void sendStateJson() {
   j.reserve(420);
 
 #if ROLE == ROLE_SENSOR
+  bool fb;
+  float srcT = sourceTemp(millis(), fb);
   j += F("{\"t\":");
-  if (sensorOk && !isnan(tempC)) j += String(tempC, 2); else j += F("null");
+  if (!isnan(srcT)) j += String(srcT, 2); else j += F("null");
   j += F(",\"target\":");  j += String(cfg.target, 1);
   j += F(",\"hyst\":");    j += String(cfg.hysteresis, 2);
   j += F(",\"minon\":");   j += String(cfg.minOnSec);
@@ -724,15 +989,78 @@ void sendStateJson() {
   j += F(",\"sensor\":");  j += String(sensorOk ? 1 : 0);
   j += F(",\"remote\":");  j += String((lastAckMs && timeAfter(lastAckMs + ACK_FRESH_MS, millis())) ? 1 : 0);
   j += F(",\"age\":");     j += String(lastAckMs ? (millis() - lastAckMs) / 1000UL : 0);
+  j += F(",\"localt\":");
+  if (sensorOk && !isnan(tempC)) j += String(tempC, 2); else j += F("null");
+  j += F(",\"srcok\":");    j += String(!isnan(srcT) ? 1 : 0);
+  j += F(",\"fallback\":"); j += String(fb ? 1 : 0);
+  j += F(",\"srckind\":");  j += String(cfg.srcKind);
+  j += F(",\"srcid\":");    j += String(cfg.srcId);
+  j += F(",\"srcname\":\"");
+  if (cfg.srcKind == 1 && cfg.srcId) {
+    int si = findSensorSlot(cfg.srcId);
+    jsonAddEscaped(j, si >= 0 ? cfg.sens[si].name : "");
+  } else {
+    jsonAddEscaped(j, cfg.localName);
+  }
+  j += '"';
+
+  {
+    uint32_t nowM = millis();
+    bool win = windowActive(nowM);
+    j += F(",\"win\":"); j += String(win ? 1 : 0);
+    j += F(",\"winleft\":");
+    j += String(win ? (long)((windowUntil - nowM) / 1000UL) : 0L);
+  }
+
+  // Все датчики: локальный (id 0) и внешние
+  j += F(",\"sensors\":[{\"id\":0,\"name\":\"");
+  jsonAddEscaped(j, cfg.localName);
+  j += F("\",\"t\":");
+  if (sensorOk && !isnan(tempC)) j += String(tempC, 2); else j += F("null");
+  j += F(",\"age\":0,\"ok\":"); j += String(sensorOk ? 1 : 0);
+  j += F(",\"cur\":"); j += String(cfg.srcKind == 0 ? 1 : 0);
+  j += '}';
+  for (int i = 0; i < MAX_REMOTES; i++) {
+    if (!cfg.sens[i].id) continue;
+    bool fresh = sensLast[i] && !timeAfter(millis(), sensLast[i] + REMOTE_TIMEOUT_MS);
+    j += F(",{\"id\":"); j += String(cfg.sens[i].id);
+    j += F(",\"name\":\""); jsonAddEscaped(j, cfg.sens[i].name); j += '"';
+    j += F(",\"t\":");
+    if (sensLast[i] && !isnan(sensT[i])) j += String(sensT[i], 2); else j += F("null");
+    j += F(",\"age\":");  j += String(sensLast[i] ? (millis() - sensLast[i]) / 1000UL : 0);
+    j += F(",\"ok\":");   j += String(fresh ? 1 : 0);
+    j += F(",\"cur\":");  j += String((cfg.srcKind == 1 && cfg.srcId == cfg.sens[i].id) ? 1 : 0);
+    j += '}';
+  }
+  j += ']';
+  {
+    int used = 0;
+    for (int i = 0; i < MAX_REMOTES; i++) if (cfg.sens[i].id) used++;
+    j += F(",\"used\":"); j += String(used);
+    j += F(",\"max\":");  j += String(MAX_REMOTES);
+    j += F(",\"full\":"); j += String(used >= MAX_REMOTES ? 1 : 0);
+  }
   j += F(",\"min_on_left\":");  j += String(relayOn  ? max(0L, (long)cfg.minOnSec  - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
   j += F(",\"min_off_left\":"); j += String(!relayOn ? max(0L, (long)cfg.minOffSec - (long)((millis() - lastSwitchMs) / 1000UL)) : 0);
-#else
+#elif ROLE == ROLE_RELAY
   j += F("{\"relay\":");   j += String(relayOn ? 1 : 0);
   j += F(",\"cmd\":\"");   j += lastCmdTxt; j += '"';
   j += F(",\"t\":");
   if (!isnan(remoteTemp) && remoteTemp > -50) j += String(remoteTemp, 1); else j += F("null");
   j += F(",\"age\":");     j += String(lastCmdMs ? (millis() - lastCmdMs) / 1000UL : 0);
   j += F(",\"remote\":");  j += String((lastCmdMs && timeAfter(lastCmdMs + ACK_FRESH_MS, millis())) ? 1 : 0);
+#elif ROLE == ROLE_REMOTE
+  j += F("{\"t\":");
+  if (sensorOk && !isnan(tempC)) j += String(tempC, 2); else j += F("null");
+  j += F(",\"offset\":"); j += String(cfg.offset, 2);
+  j += F(",\"sensor\":"); j += String(sensorOk ? 1 : 0);
+  j += F(",\"id\":\"");
+  {
+    char idbuf[9];
+    snprintf(idbuf, sizeof(idbuf), "%08X", (unsigned)ESP.getChipId());
+    j += idbuf;
+  }
+  j += '"';
 #endif
 
   j += F(",\"ap\":");       j += String(apStarted ? 1 : 0);
@@ -746,6 +1074,8 @@ void sendStateJson() {
   j += F(",\"ver\":\"");    j += F(FW_VERSION); j += '"';
 #if ROLE == ROLE_SENSOR
   j += F(",\"role\":\"sensor\"");
+#elif ROLE == ROLE_REMOTE
+  j += F(",\"role\":\"remote\"");
 #else
   j += F(",\"role\":\"relay\"");
 #endif
@@ -782,6 +1112,124 @@ void handleRoot() {
 }
 
 #if ROLE == ROLE_SENSOR
+// Выбор источника температуры: id=0 — локальный, иначе chipId внешнего
+void handleSource() {
+  if (server.hasArg("id")) {
+    uint8_t  oldKind = cfg.srcKind;
+    uint32_t oldId   = cfg.srcId;
+    uint32_t id = (uint32_t)strtoul(server.arg("id").c_str(), nullptr, 10);
+    if (id == 0) {
+      cfg.srcKind = 0;
+      cfg.srcId   = 0;
+    } else if (findSensorSlot(id) >= 0) {
+      cfg.srcKind = 1;
+      cfg.srcId   = id;
+    }
+    if (cfg.srcKind != oldKind || cfg.srcId != oldId) {
+      int slot = (cfg.srcKind == 1) ? findSensorSlot(cfg.srcId) : -1;
+      logAdd(EV_SOURCE, NAN, (uint8_t)(slot >= 0 ? slot + 1 : 0));
+      windowClear();
+      historyReset();
+      histSrc = 0xFFFFFFFF;
+      scheduleSave();
+    }
+  }
+  sendStateJson();
+}
+
+// Переименование: id=0 — локальный, иначе внешний
+void handleName() {
+  if (server.hasArg("id") && server.hasArg("n")) {
+    uint32_t id = (uint32_t)strtoul(server.arg("id").c_str(), nullptr, 10);
+    if (id == 0) {
+      copyName(cfg.localName, sizeof(cfg.localName), server.arg("n"));
+    } else {
+      int i = findSensorSlot(id);
+      if (i >= 0) copyName(cfg.sens[i].name, sizeof(cfg.sens[i].name), server.arg("n"));
+    }
+    scheduleSave();
+  }
+  sendStateJson();
+}
+
+// Забыть внешний датчик: освободить слот. Если он был выбран — вернуться
+// на локальный. Сам блок, если включён, снова появится в списке.
+void handleDrop() {
+  if (server.hasArg("id")) {
+    uint32_t id = (uint32_t)strtoul(server.arg("id").c_str(), nullptr, 10);
+    int i = findSensorSlot(id);
+    if (id != 0 && i >= 0) {
+      cfg.sens[i].id     = 0;
+      cfg.sens[i].name[0] = 0;
+      sensT[i]    = 0;
+      sensLast[i] = 0;
+      if (cfg.srcKind == 1 && cfg.srcId == id) {
+        cfg.srcKind = 0;
+        cfg.srcId   = 0;
+        logAdd(EV_SOURCE, NAN, 0);
+        windowClear();
+        historyReset();
+        histSrc = 0xFFFFFFFF;
+      }
+      scheduleSave();
+    }
+  }
+  sendStateJson();
+}
+
+// Отменить паузу «окно открыто» вручную
+void handleWindow() {
+  if (server.hasArg("clear")) windowClear();
+  sendStateJson();
+}
+
+// График за сутки: 288 точек по 5 минут (берём ближайшую минуту)
+void sendHistoryJson() {
+  String j;
+  j.reserve(1800);
+  j += F("{\"step\":300,\"n\":288,\"data\":[");
+  for (int i = 0; i < 288; i++) {
+    int back = (287 - i) * 5;
+    int idx  = (histPos + HIST_SIZE - 1 - back) % HIST_SIZE;
+    if (i) j += ',';
+    if (hist[idx] == HIST_NONE) j += F("null");
+    else j += String(hist[idx] / 10.0f, 1);
+  }
+  j += F("]}");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+// Журнал событий, новые сверху
+void sendLogJson() {
+  String j;
+  j.reserve(1400);
+  j += '[';
+  for (int k = 0; k < evCount; k++) {
+    int idx = (evPos + LOG_SIZE - 1 - k) % LOG_SIZE;
+    EventRec &e = events[idx];
+    if (k) j += ',';
+    j += F("{\"age\":");  j += String((millis() - e.ms) / 1000UL);
+    j += F(",\"code\":"); j += String(e.code);
+    j += F(",\"arg\":");  j += String(e.arg);
+    j += F(",\"t\":");
+    if (e.t10 == HIST_NONE) j += F("null");
+    else j += String(e.t10 / 10.0f, 1);
+    if (e.code == EV_REMOTE_ADD || e.code == EV_SOURCE) {
+      const char *nm = "";
+      if (e.arg == 0) nm = cfg.localName;
+      else if (e.arg <= MAX_REMOTES && cfg.sens[e.arg - 1].id) nm = cfg.sens[e.arg - 1].name;
+      j += F(",\"name\":\"");
+      jsonAddEscaped(j, nm);
+      j += '"';
+    }
+    j += '}';
+  }
+  j += ']';
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
 void handleSet() {
   if (server.hasArg("target")) {
     float v = server.arg("target").toFloat();
@@ -809,7 +1257,7 @@ void handleSet() {
     if (m == MODE_OFF || m == MODE_HEAT) {
       // «Выключено» — ручная команда, гасим сразу, не дожидаясь мин. работы
       if (cfg.mode != m && m == MODE_OFF) { setRelay(false); markSwitch(); }
-      if (m == MODE_OFF) { cfg.ovrActive = 0; cfg.ovrUntil = 0; }  // оверрайд не нужен
+      if (m == MODE_OFF) { cfg.ovrActive = 0; cfg.ovrUntil = 0; windowClear(); }  // оверрайд и окно не нужны
       cfg.mode = (uint8_t)m;
       scheduleSave();
     }
@@ -957,6 +1405,15 @@ void handleSched() {
   }
   sendSchedJson();
 }
+#elif ROLE == ROLE_REMOTE
+// Дополнительный датчик: со страницы правится только коррекция
+void handleRemoteSet() {
+  if (server.hasArg("offset")) {
+    float v = server.arg("offset").toFloat();
+    if (v >= OFFSET_MIN && v <= OFFSET_MAX) { cfg.offset = v; scheduleSave(); }
+  }
+  sendStateJson();
+}
 #endif
 
 void handleWifi() {
@@ -1046,22 +1503,24 @@ void handleNotFound() {
 
 // ------------------------------------------------------------------- setup
 void setup() {
-#if ROLE == ROLE_SENSOR
+#if ROLE == ROLE_RELAY
+  // без команды реле должно быть в состоянии «не греть»
+  pinMode(PIN_RELAY, OUTPUT);
+  digitalWrite(PIN_RELAY, !RELAY_ON_LEVEL);
+#else
   // плата реле в блоке датчика есть, но не используется:
   // держим катушку обесточенной. «Нагрев» (RELAY_ON_LEVEL) = обесточено,
   // поэтому оставляем именно этот уровень и больше пин не трогаем.
   pinMode(PIN_RELAY, OUTPUT);
   digitalWrite(PIN_RELAY, RELAY_ON_LEVEL);
-#else
-  // без команды реле должно быть в состоянии «не греть»
-  pinMode(PIN_RELAY, OUTPUT);
-  digitalWrite(PIN_RELAY, !RELAY_ON_LEVEL);
 #endif
 
   Serial.begin(115200);
   Serial.println();
 #if ROLE == ROLE_SENSOR
   Serial.printf("\nТермостат v%s — блок ДАТЧИКА\n", FW_VERSION);
+#elif ROLE == ROLE_REMOTE
+  Serial.printf("\nТермостат v%s — ДОПОЛНИТЕЛЬНЫЙ ДАТЧИК\n", FW_VERSION);
 #else
   Serial.printf("\nТермостат v%s — блок РЕЛЕ\n", FW_VERSION);
 #endif
@@ -1073,20 +1532,31 @@ void setup() {
 
   Serial.printf("[cfg] токен: %s\n", cfg.token);
 
-#if ROLE == ROLE_SENSOR
-  lastSwitchMs = bootMs;
+#if ROLE != ROLE_RELAY
   sensors.begin();
   sensors.setWaitForConversion(false);
   sensors.setResolution(11);
   lastScanMs = millis();
   Serial.printf("[ds] найдено датчиков: %d\n", sensors.getDeviceCount());
+#if ROLE == ROLE_SENSOR
+  lastSwitchMs = bootMs;
   recomputeTarget();
+  historyReset();
+  histSrc = 0xFFFFFFFF;
+  logAdd(EV_REBOOT, NAN);
+#endif
 #endif
 
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
   WiFi.mode(WIFI_STA);
-  WiFi.hostname(DEVICE_HOSTNAME);
+#if ROLE == ROLE_REMOTE
+  // у каждого дополнительного датчика свой mDNS/OTA-хост
+  snprintf(devHost, sizeof(devHost), "datchik-%04X", (unsigned)(ESP.getChipId() & 0xFFFF));
+#else
+  strncpy(devHost, DEVICE_HOSTNAME, sizeof(devHost) - 1);
+#endif
+  WiFi.hostname(devHost);
   WiFi.begin(cfg.ssid, cfg.pass);
 
   server.on("/",             HTTP_GET, handleRoot);
@@ -1096,6 +1566,14 @@ void setup() {
   server.on("/api/override", HTTP_GET, handleOverride);
   server.on("/api/sched",    HTTP_GET, handleSched);
   server.on("/api/diag",     HTTP_GET, handleDiag);
+  server.on("/api/source",   HTTP_GET, handleSource);
+  server.on("/api/name",     HTTP_GET, handleName);
+  server.on("/api/drop",     HTTP_GET, handleDrop);
+  server.on("/api/history",  HTTP_GET, sendHistoryJson);
+  server.on("/api/log",      HTTP_GET, sendLogJson);
+  server.on("/api/window",   HTTP_GET, handleWindow);
+#elif ROLE == ROLE_REMOTE
+  server.on("/api/set",      HTTP_GET, handleRemoteSet);
 #endif
   server.on("/api/wifi",     HTTP_GET, handleWifi);
   server.on("/api/scan",     HTTP_GET, handleScan);
@@ -1105,7 +1583,7 @@ void setup() {
   server.onNotFound(handleNotFound);
   server.begin();
 
-#if ROLE == ROLE_SENSOR
+#if ROLE != ROLE_RELAY
   bindSockets();
   Serial.printf("[sys] reset: %s, flash %u/%u, heap %u\n",
                 ESP.getResetReason().c_str(), ESP.getFlashChipRealSize(),
@@ -1139,8 +1617,12 @@ void loop() {
   static uint32_t schedAt = 0;
   if (timeAfter(now, schedAt + 1000UL)) { schedAt = now; recomputeTarget(); }
   sensorTick(now);
+  historyTick(now);
   controlTick(now);
   commTick(now);
+#elif ROLE == ROLE_REMOTE
+  sensorTick(now);
+  remoteTick(now);
 #else
   relayTick(now);
 #endif
@@ -1154,9 +1636,14 @@ void loop() {
   if (timeAfter(now, lastLog + 300000UL)) {
     lastLog = now;
 #if ROLE == ROLE_SENSOR
-    Serial.printf("[stat] T=%.1f уставка=%.1f реле=%d датчик=%d связь=%luс\n",
-                  sensorOk ? tempC : -99.0f, cfg.target, relayOn, sensorOk ? 1 : 0,
-                  lastAckMs ? (millis() - lastAckMs) / 1000UL : 99999UL);
+    bool fbs;
+    float st = sourceTemp(now, fbs);
+    Serial.printf("[stat] T=%.1f (локально %.1f) уставка=%.1f реле=%d связь=%luс\n",
+                  isnan(st) ? -99.0f : st, sensorOk ? tempC : -99.0f, cfg.target,
+                  relayOn, lastAckMs ? (millis() - lastAckMs) / 1000UL : 99999UL);
+#elif ROLE == ROLE_REMOTE
+    Serial.printf("[stat] T=%.1f датчик=%d\n",
+                  sensorOk ? tempC : -99.0f, sensorOk ? 1 : 0);
 #else
     Serial.printf("[stat] реле=%d команда %luс назад T=%.1f\n",
                   relayOn, lastCmdMs ? (millis() - lastCmdMs) / 1000UL : 99999UL,

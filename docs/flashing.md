@@ -148,6 +148,9 @@ arduino-cli compile --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" f
 arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" firmware/thermostat2
 ```
 
+Роли: по умолчанию — основной датчик, `-DROLE=2` — блок реле,
+`-DROLE=3` — дополнительный датчик для другой комнаты.
+
 ---
 
 ## 6. Первый запуск
@@ -156,7 +159,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 2. В мониторе порта (115200) увидите:
 
 ```
-Термостат v2.4.3 — блок ДАТЧИКА
+Термостат v2.6.1 — блок ДАТЧИКА
 [cfg] EEPROM пустая -> значения по умолчанию
 [ds] найдено датчиков: 1
 [net] сокеты: udp=1, heap 41000
@@ -164,7 +167,8 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 ```
 
 У блока реле первая строка будет `Термостат v2.0 — блок РЕЛЕ`, строки `[ds]`
-и `[net]` отсутствуют.
+и `[net]` отсутствуют. У дополнительного датчика — `Термостат v1.0 —
+ДОПОЛНИТЕЛЬНЫЙ ДАТЧИК`.
 
 3. Откройте в браузере `http://192.168.1.42` или `http://termostat.local`.
 
@@ -201,7 +205,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ```powershell
 arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
-  --upload-field password= --input-file firmware/bin/sensor-2.4.3.bin
+  --upload-field password= --input-file firmware/bin/sensor-2.6.1.bin
 ```
 
 Поле `--upload-field password=` указывайте всегда. При пустом `OTA_PASSWORD`
@@ -223,7 +227,7 @@ ESP8266. Используйте системный Python 3.11:
 
 ```powershell
 python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tools\espota.py" `
-  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.4.3.bin
+  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.6.1.bin
 ```
 
 Успех — строка `Result: OK`, после чего блок перезагружается и через несколько
@@ -238,6 +242,12 @@ python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tool
 
 * **Перезагрузить** без выдёргивания питания: `http://<IP>/api/reboot`.
 * **Состояние в JSON** (для отладки и интеграций): `http://<IP>/api/state`.
+* **Диагностика сети**: `http://<IP>/api/diag` — UDP, возраст приёма, куча,
+  причина рестарта, размер флеша.
+* **Датчики (основной блок)**: `sensors[]` в `/api/state`; выбор —
+  `/api/source?id=…`, имя — `/api/name?id=…&n=…`, забыть — `/api/drop?id=…`.
+* **Аналитика**: `/api/history` — сутки по 5 минут, `/api/log` — журнал,
+  `/api/window?clear=1` — снять паузу «окно открыто».
 * **Логи**: TX модуля = GPIO1, 115200 8N1. Если припаяли датчик на GPIO2 —
   логи работают всегда.
 * **Сброс к заводским настройкам**: `http://<IP>/api/set?target=...` не поможет —
