@@ -118,8 +118,7 @@ Wi-Fi термостат для газового котла на ESP-01S: осн
 
 | Блок | Файл | Роль |
 |---|---|---|
-| Датчик основной (комната), залит | `firmware/bin/sensor-2.6.1.bin` | SENSOR |
-| Датчик основной, резерв | `firmware/bin/sensor-2.4.3.bin` | SENSOR |
+| Датчик основной (комната) | `firmware/bin/sensor-2.6.1.bin` | SENSOR |
 | Реле (котёл) | `firmware/bin/relay-2.0.bin` | RELAY |
 | Дополнительный датчик | `firmware/bin/remote-1.0.bin` | REMOTE |
 
@@ -500,9 +499,7 @@ firmware/thermostat2/     актуальная прошивка: один ске
     webui.h               три страницы в PROGMEM
 firmware/bin/
     sensor-2.6.1.bin      основной датчик (SENSOR, залит)
-    sensor-2.4.3.bin      предыдущая прошивка датчика (резерв)
-    sensor-2.4.2.bin      более ранняя прошивка датчика (резерв)
-    relay-2.0.bin         блок реле (RELAY)
+    relay-2.0.bin         блок реле (RELAY, залит)
     remote-1.0.bin        дополнительный датчик (REMOTE, не залит)
 docs/
     wiring.md             пайка и проверка

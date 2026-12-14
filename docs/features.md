@@ -410,61 +410,102 @@ REMOTE → основной:   TS2 <токен> T <chipId hex> <температ
 
 ## 14. Диагностика и API
 
-Все эндпоинты — `GET http://<IP>/api/...` (без авторизации, домашняя сеть).
+Все запросы — `GET http://<IP>/api/...`, без авторизации (домашняя сеть).
+Ответы — JSON.
 
 ### Основной блок (`SENSOR`)
 
-```text
-/api/state                     # полное состояние (см. ниже)
-/api/set?target=21.5           # базовая уставка (5…30, шаг 0.5)
-/api/set?mode=1|0              # Обогрев / Выключено
-/api/set?hyst=0.4&minon=120&minoff=300&offset=-0.2
-/api/override?target=22.5&mode=event|minutes|indef|keep[&min=120]
-/api/override?clear=1
-/api/sched                     # {"enabled":1,"days":[{"e":[[мин,темп],...]},...]}
-/api/sched?enabled=1|0
-/api/sched?day=0&list=330:24.0,1350:21.0
-/api/source?id=0|<chipId>      # выбрать источник
-/api/name?id=0|<chipId>&n=Имя  # переименовать
-/api/drop?id=<chipId>          # забыть внешний датчик
-/api/history                   # {"step":300,"n":288,"data":[...]}
-/api/log                       # журнал событий
-/api/window?clear=1            # снять паузу «окно открыто»
-/api/diag                      # udp, ever_rx, rx_age, rebinds, heap, reset, wifi, rssi, ip, flash
-/api/scan                      # список сетей Wi-Fi
-/api/wifi?ssid=...&pass=...    # сохранить сеть и подключиться
-/api/apmode                    # включить точку доступа
-/api/forget                    # забыть сеть и перезагрузить
-/api/reboot                    # перезагрузить
+#### Состояние и диагностика
+
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/state` | Полное состояние блока и список датчиков (поля ниже) |
+| `/api/diag` | Диагностика сети: `udp`, `ever_rx`, `rx_age`, `rebinds`, `heap`, `reset`, `wifi`, `rssi`, `ip`, `flash_real`, `flash_cfg` |
+
+#### Управление отоплением
+
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/set?target=21.5` | Базовая уставка: 5…30 °C, шаг 0.5 °C |
+| `/api/set?mode=1` | Режим «Обогрев» |
+| `/api/set?mode=0` | Режим «Выключено» |
+| `/api/set?hyst=0.4&minon=120&minoff=300&offset=-0.2` | Гистерезис (°C), мин. работа и мин. пауза (сек), коррекция (°C) |
+| `/api/override?target=22.5&mode=event` | Временная уставка до следующего события расписания |
+| `/api/override?target=22.5&mode=minutes&min=120` | Временная уставка на N минут (5…1440) |
+| `/api/override?target=22.5&mode=indef` | Временная уставка бессрочно |
+| `/api/override?target=22.5&mode=keep` | Продлить текущий срок оверрайда |
+| `/api/override?clear=1` | Снять оверрайд |
+
+#### Расписание
+
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/sched` | Текущее расписание: `{"enabled":1,"days":[{"e":[[минуты,темп],...]},...]}` |
+| `/api/sched?enabled=1` | Включить расписание (`0` — выключить) |
+| `/api/sched?day=0&list=330:24.0,1350:21.0` | Заменить день (`0` — Пн … `6` — Вс), до 6 событий |
+
+#### Датчики и аналитика
+
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/source?id=0` | Выбрать локальный датчик источником |
+| `/api/source?id=<chipId>` | Выбрать внешний датчик источником |
+| `/api/name?id=0\|<chipId>&n=Спальня` | Переименовать датчик |
+| `/api/drop?id=<chipId>` | Забыть внешний датчик и освободить слот |
+| `/api/history` | График за сутки: `{"step":300,"n":288,"data":[...]}` |
+| `/api/log` | Журнал событий (новые сверху) |
+| `/api/window?clear=1` | Снять паузу «окно открыто» |
+
+#### Wi-Fi и обслуживание
+
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/scan` | Список доступных сетей Wi-Fi |
+| `/api/wifi?ssid=...&pass=...` | Сохранить сеть и подключиться |
+| `/api/apmode` | Включить точку доступа |
+| `/api/forget` | Забыть сеть и перезагрузить |
+| `/api/reboot` | Перезагрузить блок |
+
+#### Поля `/api/state`
+
+| Группа | Поля |
+|---|---|
+| Температура и цель | `t`, `localt`, `target`, `etarget`, `hyst`, `minon`, `minoff`, `offset`, `mode` |
+| Расписание, оверрайд, время | `sched`, `tsync`, `schedt`, `ovr`, `ovrt`, `ovruntil`, `ovrleft`, `src` (`ovr`/`sched`/`manual`), `clock`, `wd` |
+| Реле и датчик | `relay`, `sensor`, `remote`, `age`, `srcok`, `fallback`, `srckind`, `srcid`, `srcname`, `sensors[]` |
+| Окно и таймеры | `win`, `winleft`, `min_on_left`, `min_off_left` |
+| Список датчиков | `used`, `max`, `full` |
+| Сеть и устройство | `ap`, `apssid`, `appass`, `rssi`, `ssid`, `ip`, `up`, `ver`, `role` |
+
+Элемент `sensors[]`:
+
+```json
+{"id": 0, "name": "Основной", "t": 21.4, "age": 0, "ok": 1, "cur": 1}
 ```
 
-В `/api/state` основного блока: `t` (температура источника), `localt`
-(локальный датчик), `target`, `etarget` (действующая цель), `hyst`, `minon`,
-`minoff`, `offset`, `mode`, `sched`, `tsync`, `ovr`, `ovrt`, `ovruntil`,
-`ovrleft`, `src` (`ovr`/`sched`/`manual`), `schedt`, `clock`, `wd`, `relay`,
-`sensor`, `remote` (реле на связи), `age`, `srcok`, `fallback`, `srckind`,
-`srcid`, `srcname`, `win`, `winleft`, `sensors[]`, `used`, `max`, `full`,
-`min_on_left`, `min_off_left`, `ap`, `apssid`, `appass`, `rssi`, `ssid`, `ip`,
-`up`, `ver`, `role`.
-
-Элемент `sensors[]`: `{"id":0|chipId,"name":"...","t":21.4|null,"age":сек,"ok":0|1,"cur":0|1}`.
+`id` — `0` для локального или chipId внешнего; `t` — температура с учётом
+коррекции (или `null`); `age` — секунд с последнего пакета; `ok` — данные
+свежие; `cur` — выбранный источник.
 
 ### Блок реле (`RELAY`)
 
-`/api/state` → `relay`, `cmd` (`ON`/`OFF`/`--`), `t`, `age`, `remote`,
-`ap`, `rssi`, `ssid`, `ip`, `up`, `ver`, `role`. Плюс `/api/wifi`, `/api/scan`,
-`/api/apmode`, `/api/forget`, `/api/reboot`.
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/state` | `relay`, `cmd` (`ON`/`OFF`/`--`), `t`, `age`, `remote`, `ap`, `rssi`, `ssid`, `ip`, `up`, `ver`, `role` |
+| `/api/wifi`, `/api/scan`, `/api/apmode`, `/api/forget`, `/api/reboot` | Настройка сети и обслуживание |
 
 ### Дополнительный датчик (`REMOTE`)
 
-`/api/state` → `t`, `offset`, `sensor`, `id` (hex chipId), `ap`, `rssi`,
-`ssid`, `ip`, `up`, `ver`, `role`. `/api/set?offset=...` — коррекция.
-Плюс `/api/wifi`, `/api/scan`, `/api/apmode`, `/api/forget`, `/api/reboot`.
+| Эндпоинт | Назначение |
+|---|---|
+| `/api/state` | `t`, `offset`, `sensor`, `id` (hex chipId), `ap`, `rssi`, `ssid`, `ip`, `up`, `ver`, `role` |
+| `/api/set?offset=-0.2` | Коррекция датчика |
+| `/api/wifi`, `/api/scan`, `/api/apmode`, `/api/forget`, `/api/reboot` | Настройка сети и обслуживание |
 
 ### Последовательный порт
 
-USB-UART на 115200 бод (логи `[cfg]`, `[ds]`, `[net]`, `[wifi]`, `[win]`,
-`[stat]`, `[relay]`). Загрузочная «каша» на 74880 — нормально.
+USB-UART на 115200 бод: логи `[cfg]`, `[ds]`, `[net]`, `[wifi]`, `[win]`,
+`[stat]`, `[relay]`. Загрузочная «каша» на 74880 — нормально.
 
 ---
 
