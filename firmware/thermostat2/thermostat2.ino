@@ -288,6 +288,28 @@ static uint32_t nextEventEpoch(int wd, int h, int m) {
   return 0;
 }
 
+// какое событие расписания действует сейчас.
+// Если сегодня уже было событие — последнее из них. Если сегодня события есть,
+// но сейчас раньше первого — берём последнее событие предыдущего дня с
+// событиями (ночная температура тянется через полночь). Если на сегодня
+// событий нет — false (действует обычная уставка).
+static bool currentSchedEvent(int wd, int nowMin, int &outDay, int &outIdx) {
+  SchedDay &today = cfg.sched[wd];
+  if (today.n == 0) return false;
+  int idx = -1;
+  for (int i = 0; i < today.n; i++) if (today.minute[i] <= nowMin) idx = i;
+  if (idx >= 0) { outDay = wd; outIdx = idx; return true; }
+  for (int k = 1; k <= 6; k++) {
+    int day = (wd - k + 7) % 7;
+    if (cfg.sched[day].n > 0) {
+      outDay = day;
+      outIdx = cfg.sched[day].n - 1;
+      return true;
+    }
+  }
+  return false;
+}
+
 // какая температура должна быть сейчас: оверрайд важнее расписания
 static void recomputeTarget() {
   int wd, h, m;
@@ -308,14 +330,13 @@ static void recomputeTarget() {
   }
 
   effFromOvr = false;
-  if (cfg.schedEnabled && haveTime && cfg.sched[wd].n > 0) {
-    SchedDay &d = cfg.sched[wd];
-    int nowMin = h * 60 + m;
-    int idx = 0;
-    for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
-    effTarget    = d.tempHalf[idx] / 2.0f;
-    effFromSched = true;
-    return;
+  if (cfg.schedEnabled && haveTime) {
+    int sd, si;
+    if (currentSchedEvent(wd, h * 60 + m, sd, si)) {
+      effTarget    = cfg.sched[sd].tempHalf[si] / 2.0f;
+      effFromSched = true;
+      return;
+    }
   }
   effTarget    = cfg.target;
   effFromSched = false;
@@ -946,13 +967,10 @@ void sendStateJson() {
   j += F(",\"schedt\":");
   {
     float s = cfg.target;
-    int swd, sh, sm;
-    if (cfg.schedEnabled && getLocalTime(swd, sh, sm) && cfg.sched[swd].n > 0) {
-      SchedDay &d = cfg.sched[swd];
-      int nowMin = sh * 60 + sm;
-      int idx = 0;
-      for (int i = 0; i < d.n; i++) if (d.minute[i] <= nowMin) idx = i;
-      s = d.tempHalf[idx] / 2.0f;
+    int swd, sh, sm, sd, si;
+    if (cfg.schedEnabled && getLocalTime(swd, sh, sm) &&
+        currentSchedEvent(swd, sh * 60 + sm, sd, si)) {
+      s = cfg.sched[sd].tempHalf[si] / 2.0f;
     }
     j += String(s, 1);
   }
