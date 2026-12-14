@@ -119,7 +119,11 @@ color:var(--mut);cursor:pointer}
 .day.on{background:rgba(90,169,255,.15);border-color:rgba(90,169,255,.5);color:var(--blue)}
 .srow{display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .srow input[type=time]{flex:1;min-width:0}
-.srow input[type=number]{width:76px;flex:none}
+.srow input[type=number]{width:70px;flex:none}
+.srow input[type=number]:disabled{opacity:.35}
+.offtog{width:48px;height:38px;border-radius:9px;border:1px solid var(--line);background:#1a222c;
+color:var(--mut);font-size:11.5px;cursor:pointer;flex:none;line-height:1;font-family:inherit;padding:0}
+.offtog.on{background:rgba(255,95,95,.16);border-color:rgba(255,95,95,.5);color:#ff8f8f}
 .del{width:36px;height:38px;border-radius:9px;border:1px solid var(--line);background:#241a1c;
 color:#ff8f8f;font-size:18px;cursor:pointer;flex:none;line-height:1}
 .clk{font-size:12.5px;color:var(--mut);margin:2px 0 4px}
@@ -149,7 +153,7 @@ border-radius:12px;padding:10px 12px;font-size:12.5px;margin-top:10px;display:no
     <button class="round" id="plus" aria-label="плюс">+</button>
   </div>
 
-  <input type="range" id="slider" min="5" max="30" step="0.5" value="21">
+  <input type="range" id="slider" min="5" max="30" step="0.1" value="21">
 
   <div class="ovrsel" id="ovrsel">
     <button class="chip" data-m="event">до события</button>
@@ -255,6 +259,7 @@ function setPill(){
   if(!st.srcok){ c='err'; t='НЕТ ДАТЧИКА'; }
   else if(st.relay){ c='hot'; t='ГРЕЕТ'; }
   else if(st.mode===0){ c='off'; t='ВЫКЛЮЧЕН'; }
+  else if(schedOffNow()){ c='off'; t='ВЫКЛЮЧЕН'; }
   else { c='idle'; t='ЖДЁТ'; }
   document.body.className='s-'+c;
   $('pill').textContent=t;
@@ -268,7 +273,15 @@ function fmtUp(s){
   return r+m+' мин';
 }
 
-function curT(){ return st ? ((st.ovr || (st.sched && st.tsync)) ? st.etarget : st.target) : 21; }
+function schedOffNow(){
+  return !!(st && st.sched && st.tsync && !st.ovr && st.schedoff);
+}
+function curT(){
+  if(!st) return 21;
+  if(st.ovr) return st.etarget;
+  if(st.sched && st.tsync) return st.schedoff ? st.target : st.etarget;
+  return st.target;
+}
 
 function render(){
   if(!st) return;
@@ -281,7 +294,9 @@ function render(){
   }
   $('tlabel').textContent = st.ovr
     ? (st.tsync ? 'оверрайд' : 'оверрайд (нет времени)')
-    : ((st.sched && st.tsync) ? 'по расписанию' : 'цель');
+    : ((st.sched && st.tsync)
+        ? (st.schedoff ? 'выкл по расписанию' : 'по расписанию')
+        : 'цель');
 
   // выбор длительности нужен только когда расписание работает
   $('ovrsel').className = 'ovrsel' + ((st.sched && st.tsync) ? ' show' : '');
@@ -300,7 +315,8 @@ function render(){
       } else {
         otxt += ' · бессрочно';
       }
-      if (st.sched) otxt += ' · по расписанию ' + Number(st.schedt).toFixed(1);
+      if (st.sched) otxt += st.schedoff ? ' · по расписанию выкл'
+                                        : ' · по расписанию ' + Number(st.schedt).toFixed(1);
     }
     $('ovrtxt').textContent = otxt;
     $('ovrbar').className = 'ovrbar show';
@@ -323,10 +339,11 @@ function render(){
 
   var n='';
   if(!st.srcok) n='Нет данных от источника температуры';
+  else if(st.mode===0) n='Обогрев отключён';
+  else if(schedOffNow()) n='Отопление выключено по расписанию';
   else if(st.relay) n='Горелка работает';
   else if(st.fallback) n='Нет данных от «'+st.srcname+'», работаю по локальному';
   else if(st.min_off_left>0 && st.mode===1) n='Пауза перед включением: '+fd(st.min_off_left);
-  else if(st.mode===0) n='Обогрев отключён';
   else n='Температура в норме';
   $('note').textContent=n;
 
@@ -502,7 +519,8 @@ function drawHist(j){
   var d=(j&&j.data)||[], n=d.length, vals=[];
   for(var i=0;i<n;i++) if(d[i]!==null && d[i]!==undefined) vals.push(d[i]);
   if(!vals.length){ $('chartInfo').textContent='данных пока нет'; return; }
-  var mn=Math.min.apply(null,vals), mx=Math.max.apply(null,vals);
+  var realMn=Math.min.apply(null,vals), realMx=Math.max.apply(null,vals);
+  var mn=realMn, mx=realMx;
   if(mx-mn<2){ var mid=(mn+mx)/2; mn=mid-1; mx=mid+1; }
   var L=36,R=6,T=8,B=16;
   function X(i){ return L+(w-L-R)*i/(n-1); }
@@ -525,7 +543,7 @@ function drawHist(j){
   ctx.stroke();
   ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.fillText('−24 ч',L,h-4);
   ctx.textAlign='right'; ctx.fillText('сейчас',w-R,h-4);
-  $('chartInfo').textContent='мин '+mn.toFixed(1)+' °C · макс '+mx.toFixed(1)+' °C';
+  $('chartInfo').textContent='мин '+realMn.toFixed(1)+' °C · макс '+realMx.toFixed(1)+' °C';
 }
 
 function poll(){
@@ -540,7 +558,7 @@ function send(q){
 }
 
 function setTarget(v){
-  v=Math.max(5,Math.min(30,Math.round(v*2)/2));
+  v=Math.max(5,Math.min(30,Math.round(v*10)/10));
   lock=Date.now()+1600;
   $('tset').textContent=v.toFixed(1);
   $('slider').value=v;
@@ -582,8 +600,8 @@ $('winclear').onclick=function(){
     .then(function(j){ st=j; render(); loadLog(); });
 };
 
-$('minus').onclick=function(){ setTarget(curT()-0.5); };
-$('plus').onclick =function(){ setTarget(curT()+0.5); };
+$('minus').onclick=function(){ setTarget(curT()-0.1); };
+$('plus').onclick =function(){ setTarget(curT()+0.1); };
 $('slider').oninput=function(){ lock=Date.now()+1600; $('tset').textContent=parseFloat(this.value).toFixed(1); };
 $('slider').onchange=function(){ setTarget(parseFloat(this.value)); };
 $('bHeat').onclick=function(){ send('mode=1'); };
@@ -699,7 +717,9 @@ function loadSched(keepDay){
 
 function dayList(d){
   var e=sched.days[d].e.slice().sort(function(a,b){return a[0]-b[0];});
-  return e.map(function(x){ return x[0]+':'+Number(x[1]).toFixed(1); }).join(',');
+  return e.map(function(x){
+    return x[0]+':'+((x[1]===null||x[1]===undefined) ? 'off' : Number(x[1]).toFixed(1));
+  }).join(',');
 }
 
 function pushDay(day){
@@ -768,14 +788,26 @@ function renderSched(){
   }
   e.forEach(function(ev,i){
     var row=document.createElement('div'); row.className='srow';
+    var off=(ev[1]===null || ev[1]===undefined);
     var t=document.createElement('input'); t.type='time'; t.value=hm(ev[0]);
-    var v=document.createElement('input'); v.type='number'; v.step='0.5'; v.min='5'; v.max='30';
-    v.value=Number(ev[1]).toFixed(1);
+    var v=document.createElement('input'); v.type='number'; v.step='0.1'; v.min='5'; v.max='30';
+    v.value=off ? '' : Number(ev[1]).toFixed(1);
+    v.disabled=off;
+    var ob=document.createElement('button'); ob.type='button';
+    ob.className='offtog'+(off?' on':''); ob.textContent='выкл';
+    ob.title='Котёл выключен в этот период';
     var x=document.createElement('button'); x.className='del'; x.textContent='×';
     t.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][0]=toMin(this.value); scheduleSaveDay(curDay); }; })(i);
     v.oninput=(function(k){ return function(){ if(!this.value) return; sched.days[curDay].e[k][1]=parseFloat(this.value); scheduleSaveDay(curDay); }; })(i);
+    ob.onclick=(function(k){ return function(){
+      var arr=sched.days[curDay].e;
+      var wasOff=(arr[k][1]===null || arr[k][1]===undefined);
+      arr[k][1]=wasOff ? 21.0 : null;
+      renderSched();
+      saveDay(true, curDay);
+    }; })(i);
     x.onclick=(function(k){ return function(){ sched.days[curDay].e.splice(k,1); saveDay(true, curDay); }; })(i);
-    row.appendChild(t); row.appendChild(v); row.appendChild(x);
+    row.appendChild(t); row.appendChild(v); row.appendChild(ob); row.appendChild(x);
     rows.appendChild(row);
   });
 }

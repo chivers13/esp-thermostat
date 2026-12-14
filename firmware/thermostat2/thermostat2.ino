@@ -44,6 +44,7 @@
 #define CFG_VERSION  1
 #define OVR_MARK     0x4F              // маркер: поля оверрайда в EEPROM инициализированы
 #define MULTI_MARK   0x4D              // маркер: поля нескольких датчиков инициализированы
+#define TENTH_MARK   0x54              // маркер: точность 0.1 °C и «выкл» в расписании
 #define MODE_OFF     0
 #define MODE_HEAT    1
 
@@ -107,6 +108,11 @@ struct __attribute__((packed)) Settings {
   uint32_t srcId;           // chipId выбранного внешнего датчика
   char     localName[NAME_MAX + 1];
   SensorCfg sens[MAX_REMOTES];
+  // --- точность 0.1 °C и «выкл» в расписании (добавлено в конец) ---
+  uint8_t  tenthMark;       // TENTH_MARK
+  uint8_t  tenthPad;
+  uint16_t schedT10[7][MAX_EVENTS]; // температура ×10; 0 = выключено
+  int16_t  ovrTarget10;     // температура оверрайда ×10
 };
 
 Settings cfg;
@@ -176,6 +182,7 @@ bool     relayOn       = false;   // текущее состояние реле 
   float    effTarget    = DEF_TARGET;   // температура с учётом расписания и оверрайда
   bool     effFromSched = false;
   bool     effFromOvr   = false;        // действует временный оверрайд
+  bool     effOff       = false;        // по расписанию сейчас «выключено»
   // Внешние датчики: имена в cfg.sens[], свежесть и температура — здесь
   float    sensT[MAX_REMOTES];
   uint32_t sensLast[MAX_REMOTES];
@@ -323,18 +330,26 @@ static void recomputeTarget() {
   }
 
   if (cfg.ovrActive && haveTime) {
-    effTarget    = cfg.ovrTargetHalf / 2.0f;
+    effTarget    = cfg.ovrTarget10 / 10.0f;
     effFromSched = false;
     effFromOvr   = true;
+    effOff       = false;
     return;
   }
 
   effFromOvr = false;
+  effOff     = false;
   if (cfg.schedEnabled && haveTime) {
     int sd, si;
     if (currentSchedEvent(wd, h * 60 + m, sd, si)) {
-      effTarget    = cfg.sched[sd].tempHalf[si] / 2.0f;
-      effFromSched = true;
+      uint16_t t10 = cfg.schedT10[sd][si];
+      effFromSched  = true;
+      if (t10 == 0) {                 // событие «выключено»
+        effOff    = true;
+        effTarget = cfg.target;
+      } else {
+        effTarget = t10 / 10.0f;
+      }
       return;
     }
   }
@@ -434,6 +449,42 @@ void loadSettings() {
   if (cfg.localName[0] == 0)
     copyStr(cfg.localName, sizeof(cfg.localName), String("Основной"));
   if (cfg.srcKind > 1) cfg.srcKind = 0;
+
+  // точность 0.1 °C: при первом запуске после обновления переносим старые
+  // значения (полуградусы) в новые поля, не трогая остальные настройки
+  if (cfg.tenthMark != TENTH_MARK) {
+    memset(cfg.schedT10, 0, sizeof(cfg.schedT10));
+    for (int d = 0; d < 7; d++) {
+      for (int i = 0; i < cfg.sched[d].n && i < MAX_EVENTS; i++) {
+        uint8_t h = cfg.sched[d].tempHalf[i];
+        cfg.schedT10[d][i] = (h >= 10 && h <= 60)
+            ? (uint16_t)h * 5
+            : (uint16_t)lroundf(DEF_TARGET * 10);
+      }
+    }
+    cfg.ovrTarget10 = 0;
+    if (cfg.ovrActive && cfg.ovrTargetHalf >= 10 && cfg.ovrTargetHalf <= 60)
+      cfg.ovrTarget10 = (int16_t)cfg.ovrTargetHalf * 5;
+    cfg.tenthPad  = 0;
+    cfg.tenthMark = TENTH_MARK;
+    saveSettings();
+  }
+  for (int d = 0; d < 7; d++) {
+    if (cfg.sched[d].n > MAX_EVENTS) cfg.sched[d].n = 0;
+    for (int i = 0; i < MAX_EVENTS; i++) {
+      uint16_t t10 = cfg.schedT10[d][i];
+      if (t10 != 0 && (t10 < (uint16_t)lroundf(TEMP_MIN * 10) ||
+                       t10 > (uint16_t)lroundf(TEMP_MAX * 10))) {
+        cfg.schedT10[d][i] = (uint16_t)lroundf(DEF_TARGET * 10);
+      }
+      if (i >= cfg.sched[d].n) cfg.schedT10[d][i] = 0;
+    }
+  }
+  if (cfg.ovrActive &&
+      (cfg.ovrTarget10 < (int16_t)lroundf(TEMP_MIN * 10) ||
+       cfg.ovrTarget10 > (int16_t)lroundf(TEMP_MAX * 10))) {
+    cfg.ovrActive = 0;
+  }
 }
 
 void scheduleSave() {
@@ -870,6 +921,10 @@ void controlTick(uint32_t now) {
     windowUntil = 0;
     logAdd(EV_WINDOW_OFF, NAN);
   }
+  if (effOff) {                   // по расписанию сейчас «выключено»
+    if (relayOn) { setRelay(false); markSwitch(); }
+    return;
+  }
 
   bool fallback;
   float t = sourceTemp(now, fallback);
@@ -953,7 +1008,7 @@ void sendStateJson() {
   j += F(",\"sched\":");   j += String(cfg.schedEnabled ? 1 : 0);
   j += F(",\"tsync\":");   j += String(timeSynced() ? 1 : 0);
   j += F(",\"ovr\":");     j += String(cfg.ovrActive ? 1 : 0);
-  j += F(",\"ovrt\":");    j += String(cfg.ovrTargetHalf / 2.0f, 1);
+  j += F(",\"ovrt\":");    j += String(cfg.ovrTarget10 / 10.0f, 1);
   j += F(",\"ovruntil\":"); j += String(cfg.ovrUntil);
   j += F(",\"ovrleft\":");
   {
@@ -964,13 +1019,25 @@ void sendStateJson() {
   j += F(",\"src\":\"");
   j += effFromOvr ? F("ovr") : (effFromSched ? F("sched") : F("manual"));
   j += '"';
+  j += F(",\"schedoff\":");
+  {
+    bool off = false;
+    int swd, sh, sm, sd, si;
+    if (cfg.schedEnabled && getLocalTime(swd, sh, sm) &&
+        currentSchedEvent(swd, sh * 60 + sm, sd, si)) {
+      off = (cfg.schedT10[sd][si] == 0);
+    }
+    j += String(off ? 1 : 0);
+  }
+  j += F(",\"effoff\":"); j += String(effOff ? 1 : 0);
   j += F(",\"schedt\":");
   {
     float s = cfg.target;
     int swd, sh, sm, sd, si;
     if (cfg.schedEnabled && getLocalTime(swd, sh, sm) &&
         currentSchedEvent(swd, sh * 60 + sm, sd, si)) {
-      s = cfg.sched[sd].tempHalf[si] / 2.0f;
+      uint16_t t10 = cfg.schedT10[sd][si];
+      if (t10 > 0) s = t10 / 10.0f;
     }
     j += String(s, 1);
   }
@@ -1234,7 +1301,10 @@ void handleSet() {
   if (server.hasArg("target")) {
     float v = server.arg("target").toFloat();
     // базовая уставка; расписание и оверрайд правятся своими эндпоинтами
-    if (v >= TEMP_MIN && v <= TEMP_MAX) { cfg.target = v; scheduleSave(); }
+    if (v >= TEMP_MIN && v <= TEMP_MAX) {
+      cfg.target = lroundf(v * 10) / 10.0f;   // шаг 0.1 °C
+      scheduleSave();
+    }
   }
   if (server.hasArg("hyst")) {
     float v = server.arg("hyst").toFloat();
@@ -1322,7 +1392,7 @@ void handleOverride() {
   }
 
   cfg.ovrActive     = 1;
-  cfg.ovrTargetHalf = (uint8_t)lroundf(v * 2);
+  cfg.ovrTarget10   = (int16_t)lroundf(v * 10);   // шаг 0.1 °C
   cfg.ovrUntil      = until;
   scheduleSave();
 
@@ -1344,7 +1414,9 @@ void sendSchedJson() {
       j += '[';
       j += String(cfg.sched[d].minute[i]);
       j += ',';
-      j += String(cfg.sched[d].tempHalf[i] / 2.0f, 1);
+      uint16_t t10 = cfg.schedT10[d][i];
+      if (t10 == 0) j += F("null");
+      else j += String(t10 / 10.0f, 1);
       j += ']';
     }
     j += F("]}");
@@ -1367,7 +1439,9 @@ void handleSched() {
     int d = server.arg("day").toInt();
     if (d >= 0 && d < 7) {
       SchedDay nd;
-      nd.n = 0;
+      memset(&nd, 0, sizeof(nd));
+      uint16_t nt[MAX_EVENTS];
+      for (int i = 0; i < MAX_EVENTS; i++) nt[i] = 0;
       String list = server.arg("list");
       int pos = 0;
       while (pos <= (int)list.length() && nd.n < MAX_EVENTS) {
@@ -1377,10 +1451,16 @@ void handleSched() {
         int colon = item.indexOf(':');
         if (colon > 0) {
           int m = item.substring(0, colon).toInt();
-          float t = item.substring(colon + 1).toFloat();
-          if (m >= 0 && m < 1440 && t >= TEMP_MIN && t <= TEMP_MAX) {
-            nd.minute[nd.n]   = (uint16_t)m;
-            nd.tempHalf[nd.n] = (uint8_t)lroundf(t * 2);
+          String ts = item.substring(colon + 1);
+          ts.trim();
+          bool off = (ts == "off" || ts == "выкл" || ts == "0" || ts == "0.0");
+          float t = ts.toFloat();
+          if (m >= 0 && m < 1440 &&
+              (off || (t >= TEMP_MIN && t <= TEMP_MAX))) {
+            nd.minute[nd.n] = (uint16_t)m;
+            uint16_t t10 = off ? 0 : (uint16_t)lroundf(t * 10);
+            nt[nd.n] = t10;
+            nd.tempHalf[nd.n] = off ? 0 : (uint8_t)lroundf(t * 2);
             nd.n++;
           }
         }
@@ -1392,9 +1472,11 @@ void handleSched() {
         for (int k = i; k > 0 && nd.minute[k] < nd.minute[k - 1]; k--) {
           uint16_t tm = nd.minute[k];  nd.minute[k]   = nd.minute[k - 1]; nd.minute[k - 1] = tm;
           uint8_t  tt = nd.tempHalf[k]; nd.tempHalf[k] = nd.tempHalf[k - 1]; nd.tempHalf[k - 1] = tt;
+          uint16_t t10 = nt[k];         nt[k]          = nt[k - 1];         nt[k - 1] = t10;
         }
       }
       cfg.sched[d] = nd;
+      for (int i = 0; i < MAX_EVENTS; i++) cfg.schedT10[d][i] = nt[i];
       changed = true;
     }
   }
