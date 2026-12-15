@@ -217,6 +217,7 @@ bool     relayOn       = false;   // текущее состояние реле 
   EventRec events[LOG_SIZE];
   uint8_t  evPos   = 0;
   uint8_t  evCount = 0;
+  bool     logTimeBackfilled = false;  // старые записи получили epoch после NTP
 
   int16_t  hist[HIST_SIZE];      // температура ×10 по минутам, HIST_NONE = нет данных
   uint16_t histPos = 0;
@@ -234,6 +235,19 @@ bool     relayOn       = false;   // текущее состояние реле 
     e.t10  = isnan(t) ? HIST_NONE : (int16_t)lroundf(t * 10);
     evPos  = (evPos + 1) % LOG_SIZE;
     if (evCount < LOG_SIZE) evCount++;
+  }
+
+  // Когда NTP впервые синхронизировался, проставляем время и старым записям
+  static void logBackfillTime() {
+    if (logTimeBackfilled) return;
+    uint32_t nowE = (uint32_t)time(nullptr);
+    if (nowE < 1600000000UL) return;
+    for (int k = 0; k < evCount; k++) {
+      int idx = (evPos + LOG_SIZE - 1 - k) % LOG_SIZE;
+      EventRec &e = events[idx];
+      if (!e.at) e.at = nowE - (millis() - e.ms) / 1000UL;
+    }
+    logTimeBackfilled = true;
   }
 #elif ROLE == ROLE_RELAY
   uint32_t lastCmdMs    = 0;
@@ -1724,6 +1738,7 @@ void loop() {
   udpTick(now);
 
 #if ROLE == ROLE_SENSOR
+  logBackfillTime();
   static uint32_t schedAt = 0;
   if (timeAfter(now, schedAt + 1000UL)) { schedAt = now; recomputeTarget(); }
   sensorTick(now);
