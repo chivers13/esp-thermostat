@@ -571,6 +571,10 @@ function drawHist(){
     else ctx.lineTo(X(i2),Y(v));
   }
   ctx.stroke();
+  if(onePoint){                       // одиночную точку линией не видно
+    ctx.fillStyle='#ff8a3d';
+    ctx.beginPath(); ctx.arc(X(first),Y(d[first]),4,0,Math.PI*2); ctx.fill();
+  }
   var leftDt=new Date(Date.now()-(n-1-first)*histStep*1000);
   ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.font='10px sans-serif';
   ctx.fillText(clockHM(leftDt),L,h-4);
