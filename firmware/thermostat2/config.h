@@ -31,7 +31,7 @@
   #define FW_VERSION      "1.0"           // версия дополнительного датчика
   #define DEVICE_HOSTNAME "datchik"       // http://datchik-XXXX.local (суффикс по chipId)
 #else
-  #define FW_VERSION      "2.7.1"         // версия основного блока
+  #define FW_VERSION      "2.7.2"         // версия основного блока
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 

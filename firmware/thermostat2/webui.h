@@ -287,7 +287,8 @@ function curT(){
 function render(){
   if(!st) return;
   setPill();
-  $('tnow').innerHTML = (st.sensor? st.t.toFixed(1) : '--.-') + '<span>°C</span>';
+  $('tnow').innerHTML = ((st.srcok && st.t !== null && st.t !== undefined)
+      ? Number(st.t).toFixed(1) : '--.-') + '<span>°C</span>';
   var tgt = curT();
   if(Date.now()>lock){
     $('tset').textContent = tgt.toFixed(1);

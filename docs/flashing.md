@@ -161,7 +161,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 2. В мониторе порта (115200) увидите:
 
 ```
-Термостат v2.7.1 — блок ДАТЧИКА
+Термостат v2.7.2 — блок ДАТЧИКА
 [cfg] EEPROM пустая -> значения по умолчанию
 [ds] найдено датчиков: 1
 [net] сокеты: udp=1, heap 41000
@@ -208,7 +208,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ```powershell
 arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
-  --upload-field password= --input-file firmware/bin/sensor-2.7.1.bin
+  --upload-field password= --input-file firmware/bin/sensor-2.7.2.bin
 ```
 
 Поле `--upload-field password=` указывайте всегда. При пустом `OTA_PASSWORD`
@@ -230,7 +230,7 @@ ESP8266. Используйте системный Python 3.11:
 
 ```powershell
 python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tools\espota.py" `
-  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.7.1.bin
+  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.7.2.bin
 ```
 
 Успех — `espota.py` завершился без ошибок (в подробном логе `Result: OK`);
