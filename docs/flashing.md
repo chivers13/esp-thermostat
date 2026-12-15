@@ -79,7 +79,7 @@ arduino-cli core install esp8266:esp8266 --additional-urls https://arduino.esp82
    (это подаёт низкий уровень на GPIO0).
 3. Подключите USB. В диспетчере устройств появится COM-порт.
 4. Arduino IDE: выберите порт → **Загрузка** (стрелка вправо).
-5. Дождитесь `100%` и сообщения о размере скетча (~356–408 КБ в зависимости
+5. Дождитесь `100%` и сообщения о размере скетча (~356–409 КБ в зависимости
    от роли; готовые бинарники — в `firmware/bin/`).
 6. Выньте модуль, верните джампер в **UART**, вставьте модуль обратно в плату
    реле (антенной наружу, чтобы она не оказалась над металлом).
@@ -161,7 +161,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 2. В мониторе порта (115200) увидите:
 
 ```
-Термостат v2.7.4 — блок ДАТЧИКА
+Термостат v2.7.5 — блок ДАТЧИКА
 [cfg] EEPROM пустая -> значения по умолчанию
 [ds] найдено датчиков: 1
 [net] сокеты: udp=1, heap 41000
@@ -208,7 +208,7 @@ arduino-cli upload  -p COM5 --fqbn esp8266:esp8266:generic --board-options "eesz
 
 ```powershell
 arduino-cli upload -p 192.168.1.42 --fqbn esp8266:esp8266:generic --board-options "eesz=1M64" `
-  --upload-field password= --input-file firmware/bin/sensor-2.7.4.bin
+  --upload-field password= --input-file firmware/bin/sensor-2.7.5.bin
 ```
 
 Поле `--upload-field password=` указывайте всегда. При пустом `OTA_PASSWORD`
@@ -230,7 +230,7 @@ ESP8266. Используйте системный Python 3.11:
 
 ```powershell
 python "$env:LOCALAPPDATA\Arduino15\packages\esp8266\hardware\esp8266\3.1.2\tools\espota.py" `
-  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.7.4.bin
+  -i 192.168.1.42 -p 8266 -f firmware/bin/sensor-2.7.5.bin
 ```
 
 Успех — `espota.py` завершился без ошибок (в подробном логе `Result: OK`);

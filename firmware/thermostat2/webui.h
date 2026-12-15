@@ -253,7 +253,7 @@ var dirtyFields={};                      // какие поля настроек
 var schedDirty=false;
 var ovrMode='event';                     // длительность оверрайда, выбранная на странице
 var sensorSig='', nameDirty={}, nameTimers={};
-var histData=[], histStep=300, histSel=-1, histDrag=false;
+var histData=[], histStep=300, histSel=-1, histDrag=false, histStart=0, histCount=0;
 
 function setPill(){
   if(!st) return;
@@ -517,6 +517,8 @@ function loadHist(){
     .then(function(j){
       histData=(j&&j.data)||[];
       histStep=(j&&j.step)||300;
+      histStart=(j&&j.start)||0;
+      histCount=(j&&j.count!==undefined) ? j.count : 0;
       drawHist();
     }).catch(function(){});
 }
@@ -575,12 +577,14 @@ function drawHist(){
     ctx.fillStyle='#ff8a3d';
     ctx.beginPath(); ctx.arc(X(first),Y(d[first]),4,0,Math.PI*2); ctx.fill();
   }
-  var leftDt=new Date(Date.now()-(n-1-first)*histStep*1000);
+  var leftDt=histStart ? new Date(histStart*1000)
+                       : new Date(Date.now()-(n-1-first)*histStep*1000);
   ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.font='10px sans-serif';
   ctx.fillText(clockHM(leftDt),L,h-4);
   ctx.textAlign='right'; ctx.fillText('сейчас',w-R,h-4);
+  var available=histCount || vals.length;
   var info='мин '+realMn.toFixed(1)+' °C · макс '+realMx.toFixed(1)+' °C';
-  if(vals.length<n) info+=' · накоплено '+vals.length+' из '+n;
+  if(available<n) info+=' · накоплено '+available+' из '+n;
   $('chartInfo').textContent=info;
 
   if(histSel>=0 && histSel>=first && histSel<=last){
@@ -589,7 +593,8 @@ function drawHist(){
     ctx.setLineDash([3,3]);
     ctx.beginPath(); ctx.moveTo(sx,T); ctx.lineTo(sx,h-B); ctx.stroke();
     ctx.setLineDash([]);
-    var dt=new Date(Date.now()-(n-1-histSel)*histStep*1000);
+    var dt=histStart ? new Date((histStart + histSel*histStep)*1000)
+                     : new Date(Date.now()-(n-1-histSel)*histStep*1000);
     var txt=clockHM(dt)+' · '+(sv===null||sv===undefined?'нет данных':Number(sv).toFixed(1)+' °C');
     if(sv!==null && sv!==undefined){
       ctx.fillStyle='#ff8a3d'; ctx.beginPath(); ctx.arc(sx,Y(sv),4.5,0,Math.PI*2); ctx.fill();

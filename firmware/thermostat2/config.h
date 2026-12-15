@@ -31,7 +31,7 @@
   #define FW_VERSION      "1.0"           // версия дополнительного датчика
   #define DEVICE_HOSTNAME "datchik"       // http://datchik-XXXX.local (суффикс по chipId)
 #else
-  #define FW_VERSION      "2.7.4"         // версия основного блока
+  #define FW_VERSION      "2.7.5"         // версия основного блока
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 
@@ -54,6 +54,8 @@
 // ------------------------------------------------- история и открытое окно ---
 #define HIST_SIZE          1440         // минут в сутках (1 точка = 1 минута)
 #define HIST_STEP_MS       60000UL      // шаг истории
+#define GRAPH_SIZE         288          // точек на графике
+#define GRAPH_STEP_MS      (5UL * 60000UL) // шаг точки графика: 5 минут
 #define WINDOW_LOOKBACK_MIN 10          // сравниваем с температурой N минут назад
 #define WINDOW_DROP_C       1.0f        // падение на столько °C за N минут = окно
 #define WINDOW_PAUSE_MS     (15UL * 60000UL)   // пауза отопления

@@ -225,6 +225,15 @@ bool     relayOn       = false;   // текущее состояние реле 
   uint32_t histSrc = 0xFFFFFFFF; // какой источник записан (0 = локальный)
   uint32_t windowUntil = 0;      // пауза «открыто окно» до millis()
 
+  // Точки графика с фиксированной сеткой 5 минут от первого измерения.
+  // В отличие от hist[] они не сдвигаются каждую минуту.
+  int16_t  graph[GRAPH_SIZE];
+  uint16_t graphPos   = 0;       // следующий индекс записи
+  uint16_t graphCount = 0;       // сколько точек уже накоплено (0..288)
+  uint32_t graphAt    = 0;       // millis следующей 5-минутной точки
+  uint32_t graphFirstMs = 0;     // millis первой точки (для точного epoch)
+  uint32_t graphStart = 0;       // epoch первой (самой старой) точки
+
   static void logAdd(uint8_t code, float t, uint8_t arg = 0) {
     EventRec &e = events[evPos];
     uint32_t nowE = (uint32_t)time(nullptr);
@@ -905,7 +914,13 @@ static uint32_t effectiveSource(uint32_t now) {
 
 static void historyReset() {
   for (int i = 0; i < HIST_SIZE; i++) hist[i] = HIST_NONE;
+  for (int i = 0; i < GRAPH_SIZE; i++) graph[i] = HIST_NONE;
   histPos = 0;
+  graphPos = 0;
+  graphCount = 0;
+  graphAt = 0;
+  graphFirstMs = 0;
+  graphStart = 0;
 }
 
 static bool windowActive(uint32_t now) {
@@ -941,6 +956,32 @@ void historyTick(uint32_t now) {
                                               : (int16_t)lroundf(t * 10.0f);
   hist[histPos] = v;
   histPos = (histPos + 1) % HIST_SIZE;
+
+  // Точки графика — только каждые 5 минут, с фиксированной первой точкой.
+  // Если NTP синхронизировался позже первого отсчёта, восстанавливаем старт.
+  if (!graphStart && graphCount && timeSynced()) {
+    // Время синхронизировалось позже первой точки — считаем от её millis,
+    // чтобы не потерять минуты, прошедшие до синхронизации.
+    uint32_t nowE = (uint32_t)time(nullptr);
+    uint32_t ago  = (millis() - graphFirstMs) / 1000UL;
+    graphStart = (nowE > ago) ? nowE - ago : nowE;
+  }
+  if (graphCount == 0) {
+    if (v != HIST_NONE) {            // не начинаем график с пустого отсчёта
+      graph[0] = v;
+      graphPos = 1;
+      graphCount = 1;
+      graphFirstMs = now;
+      graphStart = timeSynced() ? (uint32_t)time(nullptr) : 0;
+      graphAt = now + GRAPH_STEP_MS;
+    }
+  } else if (timeAfter(now, graphAt)) {
+    graph[graphPos] = v;
+    graphPos = (graphPos + 1) % GRAPH_SIZE;
+    if (graphCount < GRAPH_SIZE) graphCount++;
+    else if (graphStart) graphStart += GRAPH_STEP_MS / 1000UL;
+    graphAt = now + GRAPH_STEP_MS;
+  }
 
   if (windowActive(now)) return;
   int idx = (histPos + HIST_SIZE - (WINDOW_LOOKBACK_MIN + 1)) % HIST_SIZE;
@@ -1290,17 +1331,27 @@ void handleWindow() {
   sendStateJson();
 }
 
-// График за сутки: 288 точек по 5 минут (берём ближайшую минуту)
+// График за сутки: 288 фиксированных точек по 5 минут от первого измерения.
+// Старые точки не сдвигаются каждую минуту; при переполнении вытесняется
+// самая старая, и start увеличивается на 5 минут.
 void sendHistoryJson() {
   String j;
-  j.reserve(1800);
-  j += F("{\"step\":300,\"n\":288,\"data\":[");
-  for (int i = 0; i < 288; i++) {
-    int back = (287 - i) * 5;
-    int idx  = (histPos + HIST_SIZE - 1 - back) % HIST_SIZE;
+  j.reserve(2000);
+  j += F("{\"step\":300,\"n\":288,\"count\":");
+  j += String(graphCount);
+  j += F(",\"start\":");
+  j += String(graphStart);
+  j += F(",\"data\":[");
+  int first = (graphCount >= GRAPH_SIZE) ? graphPos : 0;
+  for (int i = 0; i < GRAPH_SIZE; i++) {
     if (i) j += ',';
-    if (hist[idx] == HIST_NONE) j += F("null");
-    else j += String(hist[idx] / 10.0f, 1);
+    if (i < graphCount) {
+      int idx = (first + i) % GRAPH_SIZE;
+      if (graph[idx] == HIST_NONE) j += F("null");
+      else j += String(graph[idx] / 10.0f, 1);
+    } else {
+      j += F("null");
+    }
   }
   j += F("]}");
   server.sendHeader("Cache-Control", "no-store");
