@@ -15,7 +15,7 @@
 | `firmware/thermostat2/` | **актуальная** прошивка: один скетч, три роли (SENSOR, RELAY, REMOTE) |
 | `firmware/thermostat2/config.h` | роль, пины, токен, Wi-Fi по умолчанию, часовой пояс |
 | `firmware/thermostat2/webui.h` | три HTML-страницы (основной, реле, доп. датчик) в PROGMEM |
-| `firmware/bin/` | готовые бинарники: `sensor-2.7.3.bin` (SENSOR, ветка, не залит), `sensor-2.7.1.bin` (SENSOR, залит), `relay-2.0.bin` (RELAY, залит), `remote-1.0.bin` (REMOTE, не залит) |
+| `firmware/bin/` | готовые бинарники: `sensor-2.7.3.bin` (SENSOR, залит), `sensor-2.7.1.bin` (SENSOR, резерв), `relay-2.0.bin` (RELAY, залит), `remote-1.0.bin` (REMOTE, не залит) |
 | `docs/wiring.md` | пайка, распиновка ESP-01S, как найти площадки прозвонкой |
 | `docs/boiler.md` | подключение к котлу, проверка клемм, настройки котла |
 | `docs/flashing.md` | первая прошивка (CH340), OTA |
