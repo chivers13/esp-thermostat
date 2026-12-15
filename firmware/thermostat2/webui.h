@@ -74,11 +74,11 @@ padding:8px 10px;font-size:12.5px;color:#ffb27a}
 .winbar span{flex:1}
 .winbar button{background:none;border:0;color:#ffb27a;text-decoration:underline;
 font-size:12.5px;cursor:pointer;padding:0;font-family:inherit}
-canvas{width:100%;height:170px;display:block;margin-top:6px}
+canvas{width:100%;height:170px;display:block;margin-top:6px;touch-action:none;cursor:crosshair}
 .loglist{max-height:260px;overflow:auto;margin-top:4px}
 .logrow{display:flex;gap:8px;font-size:12.5px;padding:5px 2px;border-bottom:1px solid var(--line)}
 .logrow:last-child{border-bottom:0}
-.logrow .lt{flex:0 0 78px;color:var(--mut);white-space:nowrap}
+.logrow .lt{flex:0 0 78px;color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums}
 .logrow .lc{flex:1}
 .note{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:6px 0 0}
 .link{min-height:18px;font-size:12.5px;color:var(--mut);text-align:center;margin:0 0 2px}
@@ -253,6 +253,7 @@ var dirtyFields={};                      // какие поля настроек
 var schedDirty=false;
 var ovrMode='event';                     // длительность оверрайда, выбранная на странице
 var sensorSig='', nameDirty={}, nameTimers={};
+var histData=[], histStep=300, histSel=-1, histDrag=false, histStart=0, histCount=0;
 
 function setPill(){
   if(!st) return;
@@ -287,7 +288,8 @@ function curT(){
 function render(){
   if(!st) return;
   setPill();
-  $('tnow').innerHTML = (st.sensor? st.t.toFixed(1) : '--.-') + '<span>°C</span>';
+  $('tnow').innerHTML = ((st.srcok && st.t !== null && st.t !== undefined)
+      ? Number(st.t).toFixed(1) : '--.-') + '<span>°C</span>';
   var tgt = curT();
   if(Date.now()>lock){
     $('tset').textContent = tgt.toFixed(1);
@@ -480,11 +482,15 @@ var EVN={1:'старт',2:'реле включено',3:'реле выключе
   5:'датчик найден',6:'новый датчик',7:'смена источника',8:'окно открыто',
   9:'пауза окончена',10:'Wi-Fi подключён',11:'Wi-Fi потерян'};
 
-function ageText(s){
-  if(s<60) return s+' с';
-  if(s<3600) return Math.floor(s/60)+' мин';
-  if(s<86400) return Math.floor(s/3600)+' ч';
-  return Math.floor(s/86400)+' д';
+function p2(n){ return (n<10?'0':'')+n; }
+function clockHM(d){ return p2(d.getHours())+':'+p2(d.getMinutes()); }
+function clockHMS(d){
+  return p2(d.getHours())+':'+p2(d.getMinutes())+':'+p2(d.getSeconds());
+}
+function logTime(e){
+  // точное время события из API; для старых записей без at — по возрасту
+  if(e.at && e.at > 1600000000) return clockHMS(new Date(e.at*1000));
+  return clockHMS(new Date(Date.now()-e.age*1000));
 }
 
 function loadLog(){
@@ -495,7 +501,7 @@ function loadLog(){
     list.forEach(function(e){
       var row=document.createElement('div'); row.className='logrow';
       var t=document.createElement('span'); t.className='lt';
-      t.textContent=ageText(e.age)+' назад';
+      t.textContent=logTime(e);
       var c=document.createElement('span'); c.className='lc';
       var s=EVN[e.code]||('событие '+e.code);
       if(e.name) s+=' «'+e.name+'»';
@@ -508,23 +514,48 @@ function loadLog(){
 
 function loadHist(){
   fetch('/api/history',{cache:'no-store'}).then(function(r){return r.json()})
-    .then(drawHist).catch(function(){});
+    .then(function(j){
+      histData=(j&&j.data)||[];
+      histStep=(j&&j.step)||300;
+      histStart=(j&&j.start)||0;
+      histCount=(j&&j.count!==undefined) ? j.count : 0;
+      drawHist();
+    }).catch(function(){});
 }
 
-function drawHist(j){
+function rrect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y); ctx.closePath();
+}
+
+function drawHist(){
   var c=$('chart'); if(!c || !c.clientWidth) return;
   var dpr=window.devicePixelRatio||1, w=c.clientWidth, h=170;
   c.width=w*dpr; c.height=h*dpr;
   var ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
-  var d=(j&&j.data)||[], n=d.length, vals=[];
-  for(var i=0;i<n;i++) if(d[i]!==null && d[i]!==undefined) vals.push(d[i]);
+  var d=histData, n=d.length, vals=[], first=-1, last=-1;
+  for(var i=0;i<n;i++){
+    if(d[i]!==null && d[i]!==undefined){
+      if(first<0) first=i;
+      last=i;
+      vals.push(d[i]);
+    }
+  }
   if(!vals.length){ $('chartInfo').textContent='данных пока нет'; return; }
+  if(histSel>=0 && (histSel<first || histSel>last)) histSel=-1;
   var realMn=Math.min.apply(null,vals), realMx=Math.max.apply(null,vals);
   var mn=realMn, mx=realMx;
   if(mx-mn<2){ var mid=(mn+mx)/2; mn=mid-1; mx=mid+1; }
   var L=36,R=6,T=8,B=16;
-  function X(i){ return L+(w-L-R)*i/(n-1); }
+  var onePoint=(first===last);
+  function X(i){
+    if(onePoint) return w-R-8;   // единственная точка — у правого края, но не обрезана
+    return L+(w-L-R)*(i-first)/(last-first);
+  }
   function Y(v){ return T+(h-T-B)*(1-(v-mn)/(mx-mn)); }
   ctx.strokeStyle='#252e3a'; ctx.lineWidth=1; ctx.font='10px sans-serif';
   for(var k=0;k<=3;k++){
@@ -535,17 +566,84 @@ function drawHist(j){
   }
   ctx.strokeStyle='#ff8a3d'; ctx.lineWidth=2; ctx.beginPath();
   var started=false;
-  for(var i2=0;i2<n;i2++){
+  for(var i2=first;i2<=last;i2++){
     var v=d[i2];
     if(v===null||v===undefined){ started=false; continue; }
     if(!started){ ctx.moveTo(X(i2),Y(v)); started=true; }
     else ctx.lineTo(X(i2),Y(v));
   }
   ctx.stroke();
-  ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.fillText('−24 ч',L,h-4);
+  if(onePoint){                       // одиночную точку линией не видно
+    ctx.fillStyle='#ff8a3d';
+    ctx.beginPath(); ctx.arc(X(first),Y(d[first]),4,0,Math.PI*2); ctx.fill();
+  }
+  var leftDt=histStart ? new Date(histStart*1000)
+                       : new Date(Date.now()-(n-1-first)*histStep*1000);
+  ctx.fillStyle='#8795a6'; ctx.textAlign='left'; ctx.font='10px sans-serif';
+  ctx.fillText(clockHM(leftDt),L,h-4);
   ctx.textAlign='right'; ctx.fillText('сейчас',w-R,h-4);
-  $('chartInfo').textContent='мин '+realMn.toFixed(1)+' °C · макс '+realMx.toFixed(1)+' °C';
+  var available=histCount || vals.length;
+  var info='мин '+realMn.toFixed(1)+' °C · макс '+realMx.toFixed(1)+' °C';
+  if(available<n) info+=' · накоплено '+available+' из '+n;
+  $('chartInfo').textContent=info;
+
+  if(histSel>=0 && histSel>=first && histSel<=last){
+    var sx=X(histSel), sv=d[histSel];
+    ctx.strokeStyle='rgba(232,238,246,.45)'; ctx.lineWidth=1;
+    ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.moveTo(sx,T); ctx.lineTo(sx,h-B); ctx.stroke();
+    ctx.setLineDash([]);
+    var dt=histStart ? new Date((histStart + histSel*histStep)*1000)
+                     : new Date(Date.now()-(n-1-histSel)*histStep*1000);
+    var txt=clockHM(dt)+' · '+(sv===null||sv===undefined?'нет данных':Number(sv).toFixed(1)+' °C');
+    if(sv!==null && sv!==undefined){
+      ctx.fillStyle='#ff8a3d'; ctx.beginPath(); ctx.arc(sx,Y(sv),4.5,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#0e1116'; ctx.lineWidth=1.5; ctx.stroke();
+    }
+    ctx.font='600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif';
+    var tw=ctx.measureText(txt).width;
+    var bx=Math.max(L,Math.min(w-R-tw-16,sx-tw/2-8));
+    var by=(sv!==null&&sv!==undefined&&Y(sv)<T+34)?Y(sv)+12:T+6;
+    ctx.fillStyle='rgba(14,17,22,.92)'; ctx.strokeStyle='rgba(90,169,255,.5)'; ctx.lineWidth=1;
+    rrect(ctx,bx,by,tw+16,22,6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#e8eef6'; ctx.textAlign='left';
+    ctx.fillText(txt,bx+8,by+15);
+  }
 }
+
+function histPick(e){
+  var c=$('chart'); if(!c || histData.length<2) return;
+  var r=c.getBoundingClientRect(); if(!r.width) return;
+  var first=-1, last=-1;
+  for(var i=0;i<histData.length;i++)
+    if(histData[i]!==null && histData[i]!==undefined){
+      if(first<0) first=i;
+      last=i;
+    }
+  if(first<0) return;
+  var L=36,R=6;
+  var f=Math.max(0,Math.min(1,(e.clientX-r.left-L)/(r.width-L-R)));
+  var idx=Math.round(first + f*Math.max(0,last-first));
+  if(idx!==histSel){ histSel=idx; drawHist(); }
+}
+
+(function(){
+  var c=$('chart'); if(!c) return;
+  c.addEventListener('pointerdown',function(e){
+    histDrag=true;
+    try{ c.setPointerCapture(e.pointerId); }catch(x){}
+    histPick(e);
+  });
+  c.addEventListener('pointermove',function(e){
+    if(histDrag || e.pointerType==='mouse') histPick(e);
+  });
+  c.addEventListener('pointerup',function(){ histDrag=false; });
+  c.addEventListener('pointercancel',function(){ histDrag=false; });
+  c.addEventListener('pointerleave',function(e){
+    if(e.pointerType==='mouse' && !histDrag){ histSel=-1; drawHist(); }
+  });
+  window.addEventListener('resize',drawHist);
+})();
 
 function poll(){
   fetch('/api/state',{cache:'no-store'}).then(function(r){return r.json()})
