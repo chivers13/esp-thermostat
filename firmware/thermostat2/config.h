@@ -57,7 +57,7 @@
 #define WINDOW_LOOKBACK_MIN 10          // сравниваем с температурой N минут назад
 #define WINDOW_DROP_C       1.0f        // падение на столько °C за N минут = окно
 #define WINDOW_PAUSE_MS     (15UL * 60000UL)   // пауза отопления
-#define LOG_SIZE           40           // событий в журнале
+#define LOG_SIZE           200          // событий в журнале
 
 // ------------------------------------------------- домашняя сеть по умолч. ---
 #define WIFI_SSID       "MyWiFi"

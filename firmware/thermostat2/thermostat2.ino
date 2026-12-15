@@ -1293,7 +1293,7 @@ void sendHistoryJson() {
 // Журнал событий, новые сверху
 void sendLogJson() {
   String j;
-  j.reserve(1400);
+  j.reserve(64 + evCount * 56);
   j += '[';
   for (int k = 0; k < evCount; k++) {
     int idx = (evPos + LOG_SIZE - 1 - k) % LOG_SIZE;
