@@ -208,6 +208,7 @@ bool     relayOn       = false;   // текущее состояние реле 
 
   struct __attribute__((packed)) EventRec {
     uint32_t ms;      // millis() на момент события
+    uint32_t at;      // epoch события (0, если время ещё не синхронизировано)
     int16_t  t10;     // температура ×10 или HIST_NONE
     uint8_t  code;
     uint8_t  arg;     // слот датчика + 1 (0 = локальный/нет)
@@ -225,7 +226,9 @@ bool     relayOn       = false;   // текущее состояние реле 
 
   static void logAdd(uint8_t code, float t, uint8_t arg = 0) {
     EventRec &e = events[evPos];
+    uint32_t nowE = (uint32_t)time(nullptr);
     e.ms   = millis();
+    e.at   = (nowE > 1600000000UL) ? nowE : 0;   // точное время события
     e.code = code;
     e.arg  = arg;
     e.t10  = isnan(t) ? HIST_NONE : (int16_t)lroundf(t * 10);
@@ -1300,6 +1303,7 @@ void sendLogJson() {
     EventRec &e = events[idx];
     if (k) j += ',';
     j += F("{\"age\":");  j += String((millis() - e.ms) / 1000UL);
+    j += F(",\"at\":");   j += String(e.at);
     j += F(",\"code\":"); j += String(e.code);
     j += F(",\"arg\":");  j += String(e.arg);
     j += F(",\"t\":");
