@@ -1255,7 +1255,11 @@ void handleDiag() {
 
 void handleRoot() {
   server.sendHeader("Cache-Control", "no-store, max-age=0");
-  server.send_P(200, "text/html", INDEX_HTML);
+  // StreamConstPtr по умолчанию имеет таймаут 1 с — на медленном Wi-Fi
+  // страница 43 КБ обрывается. Даём запас на передачу.
+  StreamConstPtr page(INDEX_HTML, strlen_P(INDEX_HTML));
+  page.setTimeout(HTML_SEND_TIMEOUT_MS);
+  server.send(200, "text/html", &page);
 }
 
 #if ROLE == ROLE_SENSOR
@@ -1725,6 +1729,8 @@ void setup() {
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
   WiFi.mode(WIFI_STA);
+  // Без modem sleep: меньше задержки и выше скорость отдачи HTTP-страниц.
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
 #if ROLE == ROLE_REMOTE
   // у каждого дополнительного датчика свой mDNS/OTA-хост
   snprintf(devHost, sizeof(devHost), "datchik-%04X", (unsigned)(ESP.getChipId() & 0xFFFF));
