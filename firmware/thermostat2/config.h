@@ -31,12 +31,13 @@
   #define FW_VERSION      "1.0"           // версия дополнительного датчика
   #define DEVICE_HOSTNAME "datchik"       // http://datchik-XXXX.local (суффикс по chipId)
 #else
-  #define FW_VERSION      "2.7.5"         // версия основного блока
+  #define FW_VERSION      "2.7.6"         // версия основного блока
   #define DEVICE_HOSTNAME "termostat"     // http://termostat.local
 #endif
 
 #define OTA_PASSWORD    ""              // пусто = без пароля
 #define AP_PASSWORD     "12345678"      // пароль аварийной точки доступа
+#define HTML_SEND_TIMEOUT_MS 30000UL    // таймаут отдачи HTML-страницы (медленный Wi-Fi)
 
 // ---------------------------------------------------------- связь с реле ---
 #define UDP_PORT          4210
